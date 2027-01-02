@@ -715,7 +715,7 @@ impl State {
             .push(widgets::window_title(t, "New Session", accent))
             .push(mono(
                 t,
-                widgets::box_line(t, format!("An agent in the worktree of {}", self.place)),
+                widgets::box_line(format!("An agent in the worktree of {}", self.place)),
             ));
 
         let agent = self.picked();
@@ -724,12 +724,12 @@ impl State {
         // Which one cannot be started, and why, is in the list.
         match self.connecting() {
             Some(Connecting::Busy | Connecting::Done) => {
-                let says = widgets::box_line(t, "Connecting…");
+                let says = widgets::box_line("Connecting…");
                 col = col.push(dim(t, says).size(t.small()));
             }
             Some(Connecting::Failed(why)) => {
                 let why = format!("⚠ {why}");
-                col = col.push(colored(t, widgets::box_line(t, why), t.error()));
+                col = col.push(colored(t, widgets::box_line(why), t.error()));
             }
             None => {}
         }
@@ -746,7 +746,7 @@ impl State {
             col = col.push(instructions(t, text));
         }
         if self.changed().is_some() {
-            let says = widgets::box_line(t, "Changed for this session only");
+            let says = widgets::box_line("Changed for this session only");
             let original =
                 widgets::text_button(t, "Use the original", None, Some(Message::Original));
             col = col.push(
@@ -764,14 +764,14 @@ impl State {
         if let Some(why) = &self.failed {
             col = col.push(colored(
                 t,
-                widgets::box_line(t, format!("⚠ The role could not be prepared: {why}")),
+                widgets::box_line(format!("⚠ The role could not be prepared: {why}")),
                 t.error(),
             ));
         } else if let Some(why) = self.blocked() {
             col = col.push(if self.unfinished() {
-                dim(t, widgets::box_line(t, why))
+                dim(t, widgets::box_line(why))
             } else {
-                colored(t, widgets::box_line(t, format!("⚠ {why}")), t.warning())
+                colored(t, widgets::box_line(format!("⚠ {why}")), t.warning())
             });
         }
         frame(t, col.push(self.buttons(t)).width(Length::Fill))
@@ -790,12 +790,12 @@ impl State {
             .id(NAME_ID)
             .on_input(Message::Name)
             .on_submit(Message::Start)
-            .font(widgets::text_font(t))
+            .font(widgets::text_font())
             .size(t.font_size)
             .padding(t.field_pad())
             .style(style::field_input(t));
         let name = withhold(name);
-        col.push(column![dim(t, widgets::box_line(t, t.action("Name"))), name].spacing(t.gap(2.0)))
+        col.push(column![dim(t, widgets::box_line(t.action("Name"))), name].spacing(t.gap(2.0)))
     }
 
     /// A closed dropdown, and its `list` under it while it is open.
@@ -825,12 +825,12 @@ impl State {
             container(container(rows).max_height(height))
                 .width(Length::Fill)
                 .padding(t.gap(1.0))
-                .style(style::modal(t, t.accent()))
+                .style(style::modal(t))
                 .into()
         });
         let field = widgets::dropdown::dropdown(base, list, 0.0, Message::CloseList);
         column![
-            dim(t, widgets::box_line(t, t.action(label))),
+            dim(t, widgets::box_line(t.action(label))),
             ring(t, self.focus == control, field)
         ]
         .spacing(t.gap(2.0))
@@ -977,12 +977,9 @@ fn instructions<'a>(t: &'a Tokens, text: &'a TextArea) -> Element<'a, Message> {
         .height(Length::Shrink)
         .min_height(t.font_size * 9.0)
         .max_height(t.font_size * 14.0);
-    column![
-        dim(t, widgets::box_line(t, t.action("Instructions"))),
-        editor
-    ]
-    .spacing(t.gap(2.0))
-    .into()
+    column![dim(t, widgets::box_line(t.action("Instructions"))), editor]
+        .spacing(t.gap(2.0))
+        .into()
 }
 
 /// The mark and the name of `agent`; both faded when it cannot be started.
@@ -1030,11 +1027,10 @@ fn ring<'a>(
 
 /// The window's box, as a dialog's.
 fn frame<'a>(t: &'a Tokens, col: Column<'a, Message>) -> Element<'a, Message> {
-    let y = if t.look.neutral_controls { 16.0 } else { 10.0 };
     container(col)
-        .padding(Padding::from([y, scale::L]))
+        .padding(Padding::from([scale::XL, scale::L]))
         .max_width(MAX_WIDTH)
-        .style(style::modal(t, t.accent()))
+        .style(style::modal(t))
         .into()
 }
 

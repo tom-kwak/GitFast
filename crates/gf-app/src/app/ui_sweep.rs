@@ -3379,7 +3379,10 @@ async fn a_long_history_scope_is_cut_and_moves_nothing() {
     let _ = ui.click("long-branch-name").await;
     for width in [1280.0, 900.0, 760.0] {
         ui.resize(width).await;
-        let title = at(&ui, "History (");
+        // The panel's own title, below the tab of the same name.
+        let titles = ui.targets().into_iter().filter(|t| t.label == "History");
+        let title = titles.map(|t| t.at).max_by(|a, b| a.y.total_cmp(&b.y));
+        let title = title.expect("the panel's title");
         for part in ["Showing: ", "Back to all", "Find"] {
             let part_at = at(&ui, part);
             assert!((part_at.y - title.y).abs() < 6.0, "{width}: {part}");
@@ -11856,7 +11859,7 @@ async fn long_branch_options_stay_inside_the_dialog() {
         ui.app.set_theme(theme);
         ui.settle();
         let t = &ui.app.tokens;
-        assert!(!t.look.line_icons || t.glyph_width() >= t.icon_size());
+        assert!(t.glyph_width() >= t.icon_size());
         let act = sidebar::Message::Act(sidebar::Action::NewBranch);
         let _ = ui.send(Message::Sidebar(act)).await;
         let _ = ui.send(Message::Dialog(dialog::Message::DropDown(1))).await;
@@ -14414,11 +14417,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
             let colors = ui.app.theme();
             let mut sim = ui.simulator();
             let now = std::time::Instant::now();
-            let turn = if ui.app.tokens.look.line_icons {
-                crate::widgets::icon::ARC_STEPS
-            } else {
-                crate::widgets::SPINNER.len()
-            };
+            let turn = crate::widgets::icon::ARC_STEPS;
             let frames: Vec<_> = (0..=turn)
                 .map(|n| {
                     sim.set_time(now + Duration::from_secs(1) * n as u32 / turn as u32);

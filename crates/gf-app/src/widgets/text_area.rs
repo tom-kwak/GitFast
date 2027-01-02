@@ -283,7 +283,7 @@ pub fn text_area<'a, M: Clone + 'a>(
             }
             binding(key, selected)
         })
-        .font(super::text_font(t))
+        .font(super::text_font())
         .size(t.font_size)
         .padding(t.pad(5.0, 4.0))
         .style(style::text_area(t))

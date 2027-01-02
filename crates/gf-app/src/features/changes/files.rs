@@ -611,6 +611,11 @@ impl State {
             .push(list)
             .extend(hint.map(Element::from))
             .height(Length::Fill);
-        widgets::panel_with_action(t, format!("CHANGES ({total})"), actions, content)
+        widgets::panel_with_header(
+            t,
+            widgets::counted_title(t, "CHANGES", total),
+            actions,
+            content,
+        )
     }
 }

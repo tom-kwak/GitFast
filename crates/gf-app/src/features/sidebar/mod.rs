@@ -1041,7 +1041,8 @@ impl State {
         let toggle = button(
             row![
                 widgets::glyph(t, arrow, t.dim),
-                dim(t, t.title(&format!("{label} ({count})")))
+                dim(t, t.title(label)),
+                widgets::count_badge(t, count),
             ]
             .spacing(ARROW_GAP)
             .align_y(iced::Alignment::Center),
@@ -1116,15 +1117,10 @@ impl State {
         } else {
             ("○", t.dim)
         };
-        let name_color = if b.name.kind() == RefKind::RemoteBranch {
-            t.remote()
-        } else {
-            t.branch()
-        };
         let mut line = row![
             indent(t, depth),
             colored(t, marker, marker_color),
-            colored(t, leaf, t.ref_name(name_color)).wrapping(Wrapping::None)
+            colored(t, leaf, t.ref_name()).wrapping(Wrapping::None)
         ]
         .spacing(scale::S);
         if let Some(frame) = switching {
@@ -1247,12 +1243,8 @@ impl State {
         let line = row![
             indent(t, 0),
             widgets::glyph(t, "◆", t.tag()),
-            colored(
-                t,
-                fit_name(t, tag.name.short(), 0, room, 0.0),
-                t.ref_name(t.tag())
-            )
-            .wrapping(Wrapping::None)
+            colored(t, fit_name(t, tag.name.short(), 0, room, 0.0), t.ref_name())
+                .wrapping(Wrapping::None)
         ]
         .spacing(scale::S);
         let row = widgets::list_row(
@@ -1873,7 +1865,7 @@ impl State {
             text_input(&t.action("filter refs…"), &self.filter)
                 .id(REFS_FILTER_ID)
                 .on_input(Message::Filter)
-                .font(widgets::text_font(t))
+                .font(widgets::text_font())
                 .size(t.small())
                 .padding(t.field_pad())
                 .style(style::field_input(t)),

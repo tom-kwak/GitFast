@@ -13,7 +13,7 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer};
 use iced::time::{Duration, Instant};
 use iced::{Color, Element, Event, Length, Rectangle, Size, window};
 
-use super::{SPINNER, colored, icon};
+use super::{SPINNER, icon};
 use crate::theme::Tokens;
 
 /// How long a turn takes, whatever it is drawn with. Every step of it
@@ -40,16 +40,9 @@ fn step(elapsed: Duration, count: usize) -> (usize, Duration) {
 /// mark, not a control: it gets no events (put it inside a button, not
 /// around one).
 pub fn spinner<'a, M: 'a>(t: &Tokens, color: Color) -> Element<'a, M> {
-    let drawings = if t.look.line_icons {
-        icon::arcs(t.icon_size(), color)
-            .map(|arc| super::named(arc.into(), SPINNER[0], t.icon_size()))
-            .collect()
-    } else {
-        SPINNER
-            .iter()
-            .map(|frame| colored(t, *frame, color).into())
-            .collect()
-    };
+    let drawings = icon::arcs(t.icon_size(), color)
+        .map(|arc| super::named(arc.into(), SPINNER[0], t.icon_size()))
+        .collect();
     Element::new(Spinner { drawings })
 }
 

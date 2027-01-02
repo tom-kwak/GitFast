@@ -213,24 +213,21 @@ impl State {
                 label.push_str(" (old)");
             }
             let shown = i == self.active;
-            // The lit tab of some looks is filled with the accent.
-            let lit = shown && !t.look.neutral_controls && !t.look.soft_tabs;
-            let ink = if lit { t.bg } else { t.fg };
+            let ink = t.fg;
             // The preview looks unsettled: slanted, and dim when behind.
             let text = if self.preview == Some(request) {
                 let italic = iced::Font {
                     style: iced::font::Style::Italic,
-                    ..widgets::text_font(t)
+                    ..widgets::text_font()
                 };
                 let text = colored(t, label, if shown { ink } else { t.dim });
                 text.font(italic)
             } else {
                 colored(t, label, ink)
             };
-            let mark = viewer.unsaved().then(|| {
-                let color = if lit { ink } else { t.warning() };
-                colored(t, "●", color).wrapping(Wrapping::None)
-            });
+            let mark = viewer
+                .unsaved()
+                .then(|| colored(t, "●", t.warning()).wrapping(Wrapping::None));
             let close = button(widgets::close_mark(t, ink))
                 .padding([0.0, space::XXS])
                 .style(style::quiet_button(t, ink))
@@ -240,7 +237,7 @@ impl State {
                 .align_y(iced::Alignment::Center);
             let select = button(line)
                 .padding(t.pad(2.0, 10.0))
-                .style(style::segment_button(t, t.accent(), shown))
+                .style(style::segment_button(t, shown))
                 .on_press(Message::Show(request));
             let tab = mouse_area(select).on_middle_press(Message::Close(request));
             widgets::tip(t, tab, format::repo_path(viewer.path()))

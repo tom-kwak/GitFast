@@ -190,7 +190,7 @@ impl State {
                 text_input("filter tabs", &self.filter)
                     .id(FILTER_ID)
                     .on_input(Message::Filter)
-                    .font(widgets::text_font(t))
+                    .font(widgets::text_font())
                     .size(t.font_size)
                     .padding(t.field_pad())
                     .style(style::field_input(t))
@@ -265,14 +265,14 @@ fn row_of<'a>(
     here: bool,
 ) -> Element<'a, Message> {
     let name = format::truncate(&tabs::project_name(tab), 26);
-    let name = widgets::marked_name(t, &name, &hit.marks, t.ref_name(t.branch()));
+    let name = widgets::marked_name(t, &name, &hit.marks, t.ref_name());
     let number = match hit.tab {
         i @ 0..9 => format!("⌘{}", i + 1),
         _ => String::new(),
     };
     let path = format::tilde(tabs::project_folder(tab));
     let line = row![
-        widgets::pointer_mark(t, selected),
+        widgets::pointer_mark(t),
         colored(t, if here { "●" } else { " " }, t.accent()).width(Length::Fixed(t.char_width())),
         dim(t, number).width(Length::Fixed(t.cols(3))),
         container(name).width(Length::Fixed(t.cols(27))),

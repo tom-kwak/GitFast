@@ -119,7 +119,7 @@ pub(super) fn field<'a>(t: &'a Tokens, query: &str) -> Element<'a, Message> {
     let input = text_input("Search settings", query)
         .id(ID)
         .on_input(Message::Search)
-        .font(widgets::text_font(t))
+        .font(widgets::text_font())
         .size(t.font_size)
         .padding(t.field_pad())
         .style(style::field_input(t));
@@ -157,7 +157,7 @@ pub(super) fn nav<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
         let selected = section == page.section;
         let number = Section::ALL.iter().position(|s| *s == section).unwrap_or(0) + 1;
         let label = row![
-            widgets::pointer_mark(t, selected),
+            widgets::pointer_mark(t),
             mono(t, t.title(section.title())),
             space().width(Length::Fill),
             desc(t, format!("⌘{number}")),

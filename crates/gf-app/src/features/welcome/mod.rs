@@ -82,11 +82,7 @@ fn recent_row<'a>(
         colored(
             t,
             name.into_owned(),
-            if missing {
-                t.dim
-            } else {
-                t.ref_name(t.branch())
-            },
+            if missing { t.dim } else { t.ref_name() },
         )
         .wrapping(Wrapping::None),
     );
@@ -145,7 +141,7 @@ fn recent_panel<'a>(
     scroll: ScrollPos,
     window_height: f32,
 ) -> Element<'a, Message> {
-    let mut panel = column![widgets::panel_title(t, "RECENT", None)].spacing(space::M);
+    let mut panel = column![widgets::panel_title(t, "RECENT")].spacing(space::M);
     if recent.is_empty() {
         panel = panel.push(widgets::empty_hint(
             t,

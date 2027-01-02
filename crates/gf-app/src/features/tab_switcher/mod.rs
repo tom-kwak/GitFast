@@ -24,7 +24,7 @@ use iced::{Element, Length};
 use crate::features::tabs::{self, Project};
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
-use crate::widgets::{self, colored, dim, format, mono};
+use crate::widgets::{self, colored, dim, format};
 
 /// Tabs by when they were last active, most recent first.
 #[derive(Debug, Clone, Default)]
@@ -91,12 +91,12 @@ pub fn view<'a>(
         let number = projects.iter().position(|p| p.trees.contains(&i));
         let number = number.map_or_else(String::new, |n| format!("{:>2}", n + 1));
         let line = row![
-            widgets::pointer_mark(t, selected),
+            widgets::pointer_mark(t),
             dim(t, number).width(Length::Fixed(t.cols(3))),
             colored(
                 t,
                 format::truncate(&tabs::project_name(tab), 21),
-                t.ref_name(t.branch())
+                t.ref_name()
             )
             .width(Length::Fixed(t.cols(22))),
             container(tab.head_label().map(|h| {
@@ -132,12 +132,10 @@ pub fn view<'a>(
         ),
     ]
     .spacing(scale::S);
-    // The empty last line of a terminal box.
-    let foot = (!t.look.neutral_controls).then(|| mono(t, ""));
-    container(column![header, list, foot].spacing(scale::S))
+    container(column![header, list].spacing(scale::S))
         .padding(t.window_pad())
         .width(Length::Fixed(t.cols(110)))
-        .style(crate::theme::style::modal(t, accent))
+        .style(crate::theme::style::modal(t))
         .into()
 }
 

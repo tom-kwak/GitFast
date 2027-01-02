@@ -389,7 +389,7 @@ impl<P: PartialEq> Search<P> {
                 text_input(hint, value)
                     .id(id)
                     .on_input(on)
-                    .font(widgets::text_font(t))
+                    .font(widgets::text_font())
                     .size(t.font_size)
                     .padding(t.field_pad())
                     .width(Length::Fill)

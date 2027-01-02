@@ -107,12 +107,12 @@ async fn files_opens_a_tab_with_the_folders_and_shows_the_picked_file() {
 async fn lists_of_changed_files_are_titled_changes() {
     let mut ui = Ui::open().await;
     let _ = ui.send(Message::CodeView(Role::Local)).await;
-    assert!(ui.shows("Changes (") && !ui.shows("Files ("));
+    assert!(ui.shows("Changes") && !ui.shows("Files"));
 
     let _ = ui.send(Message::CodeView(Role::Commit)).await;
     let head = ui.fixture.repo.git(&["log", "-1", "--format=%s"]);
     let _ = ui.click(&head).await;
-    assert!(ui.shows("Changes (") && !ui.shows("Files ("));
+    assert!(ui.shows("Changes") && !ui.shows("Files"));
 }
 
 #[tokio::test]
@@ -1161,8 +1161,9 @@ async fn command_enter_in_the_editor_does_not_commit() {
     select(&mut ui, "top.md").await;
     send(&mut ui, Files::Viewer(Code::StartEdit)).await;
     ui.settle();
+    // The last "1": section counts come before the editor's numbers.
     let mut line = (ui.targets().into_iter())
-        .find(|t| t.label.trim() == "1")
+        .rfind(|t| t.label.trim() == "1")
         .expect("the first line's number");
     line.at.x += 80.0;
     ui.click_into(&line).await;
@@ -1382,7 +1383,9 @@ async fn a_file_viewed_from_a_commit_opens_at_the_change() {
     assert!(viewer(&ui).other_version);
     let labels: Vec<String> = ui.targets().into_iter().map(|t| t.label).collect();
     let numbered = |n: &str| labels.iter().any(|label| label.trim() == n);
-    assert!(numbered("250") && !numbered("1"), "scrolled there");
+    // A bare "1" may be a section's count, so the first line is told by its text.
+    let first = labels.iter().any(|label| label.trim() == "line 1");
+    assert!(numbered("250") && !first, "scrolled there");
     assert_eq!(viewer(&ui).selected_line().as_deref(), Some("new 250"));
 }
 

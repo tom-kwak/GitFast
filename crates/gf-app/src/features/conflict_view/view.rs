@@ -154,11 +154,8 @@ impl State {
         snapshot: Option<&'a crate::repo_tab::Snapshot>,
         finish: Option<&'a str>,
     ) -> Element<'a, Message> {
-        container(self.screen(t, around, snapshot, finish))
-            .padding(t.look.panel_padding)
-            .width(Length::Fill)
+        widgets::boxed(t, self.screen(t, around, snapshot, finish))
             .height(Length::Fill)
-            .style(style::accent_panel(t, t.warning()))
             .into()
     }
 
@@ -238,7 +235,7 @@ impl State {
             Message::ShowFiles(false),
         );
         let path = mono(t, widgets::format::repo_path(&self.path))
-            .font(widgets::title_font(t))
+            .font(widgets::title_font())
             .wrapping(Wrapping::None);
         let mut header = row![files, container(path).width(Length::Fill).clip(true)]
             .height(t.row(1.9))
@@ -432,7 +429,7 @@ impl State {
             };
             let cut = shown != label;
             let text = mono(t, shown)
-                .font(widgets::title_font(t))
+                .font(widgets::title_font())
                 .wrapping(Wrapping::None);
             let text = if cut {
                 widgets::tip(t, text, label)
@@ -466,7 +463,7 @@ impl State {
             None => "Result".to_owned(),
         };
         let result = mono(t, result)
-            .font(widgets::title_font(t))
+            .font(widgets::title_font())
             .wrapping(Wrapping::None);
         let titles = row![
             side(0),
@@ -995,7 +992,7 @@ impl State {
         let list = container(list)
             .padding(scale::XS)
             .height(height + 8.0)
-            .style(style::floating_panel(t, t.border));
+            .style(style::floating_panel(t));
         // Presses on it are not for the code behind.
         iced::widget::opaque(list)
     }

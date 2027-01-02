@@ -109,7 +109,7 @@ fn more_height(t: &Tokens) -> f32 {
 fn mark_columns(t: &Tokens) -> usize {
     let taken = t.small() + MARK_GAP;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let taken = (taken / (t.small() * column_ratio(t))).ceil() as usize;
+    let taken = (taken / (t.small() * column_ratio())).ceil() as usize;
     taken
 }
 
@@ -117,7 +117,7 @@ fn mark_columns(t: &Tokens) -> usize {
 fn agent_columns(t: &Tokens, cols: usize) -> usize {
     let taken = 2.0 * ROW_SIDE + gutter(t) + SPACING;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let taken = (taken / (t.small() * column_ratio(t))).ceil() as usize;
+    let taken = (taken / (t.small() * column_ratio())).ceil() as usize;
     cols.saturating_sub(taken)
 }
 

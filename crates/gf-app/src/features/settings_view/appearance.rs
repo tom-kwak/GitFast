@@ -65,7 +65,7 @@ pub(super) fn view<'a>(
         heading(t, "APPEARANCE", None, None),
         card(t, None, vec![mode_row]),
         column![
-            widgets::panel_title(t, "THEME", None),
+            widgets::panel_title(t, "THEME"),
             styles,
             dim(t, t.action("press ←/→ to try each theme")),
         ]
@@ -120,9 +120,8 @@ fn theme_card<'a>(
 }
 
 fn miniature(t: &Tokens) -> Element<'static, Message> {
-    // A neutral look keeps the accent for its one solid button.
-    let neutral = t.look.neutral_controls;
-    let lead = if neutral { t.fg } else { t.accent() };
+    // The accent is for the one solid button.
+    let lead = t.fg;
     let toolbar = row![
         block(lead, 17, 4),
         block(t.dim, 8, 4),
@@ -145,7 +144,7 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
         block(t.added(), 20, 3),
         block(t.removed(), 14, 3),
         space().width(Length::Fill),
-        neutral.then(|| block(t.accent(), 14, 5)),
+        block(t.accent(), 14, 5),
     ]
     .spacing(scale::XS);
     let main = column![history, diff].padding(scale::XS).spacing(scale::XS);
@@ -155,11 +154,7 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
     let card = container::Style::default()
         .background(t.bg)
         .border(iced::Border {
-            radius: if neutral {
-                4.0.into()
-            } else {
-                border::bottom_right(corner)
-            },
+            radius: 4.0.into(),
             ..style::control_border(t, t.divider(), 0.0)
         });
     let card = move |_: &iced::Theme| card;
@@ -173,11 +168,7 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
             .height(Length::Fill)
             .style(card),
     ]
-    .padding(if neutral {
-        iced::Padding::ZERO.right(3).bottom(3)
-    } else {
-        iced::Padding::ZERO
-    })
+    .padding(iced::Padding::ZERO.right(3).bottom(3))
     .height(31);
     let background = t.window();
     let outline = style::control_border(t, t.border, 1.0);

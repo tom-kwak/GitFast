@@ -507,7 +507,7 @@ impl State {
             .filter(|role| role::is_untouched_sample(role))
             .map(|_| dim(t, "example").size(t.small()));
         let line = row![
-            widgets::pointer_mark(t, selected),
+            widgets::pointer_mark(t),
             container(mono(t, name).wrapping(iced::widget::text::Wrapping::None))
                 .width(Length::Fill)
                 .clip(true),
@@ -530,7 +530,7 @@ impl State {
             .id(NAME_ID)
             .on_input(Message::Name)
             .on_submit(Message::Save)
-            .font(widgets::text_font(t))
+            .font(widgets::text_font())
             .size(t.font_size)
             .padding(t.field_pad())
             .style(style::field_input(t));

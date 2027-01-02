@@ -764,13 +764,9 @@ impl State {
     }
 }
 
-/// The window's title: it has no `┌─` before it, unlike the dialogs.
+/// The window's title.
 fn code_title<'a>(t: &Tokens, title: &'static str) -> iced::widget::Text<'a> {
-    if t.look.neutral_controls {
-        widgets::window_title(t, &t.title(title), t.accent())
-    } else {
-        colored(t, title, t.accent())
-    }
+    widgets::window_title(t, &t.title(title), t.accent())
 }
 
 /// A revision as people read it: a commit id cut to 7 letters, `^` for its
@@ -1222,7 +1218,7 @@ impl State {
             .width(size.width * width_ratio)
             .height(size.height * 0.94)
             .padding(Padding::from([space::M, space::L]))
-            .style(crate::theme::style::modal(t, t.accent()))
+            .style(crate::theme::style::modal(t))
             .into()
     }
 
@@ -1242,11 +1238,8 @@ impl State {
             }));
         }
         let header = self.actions(cx, header);
-        container(self.contents(t, column![header].spacing(space::XS)))
-            .padding(t.look.panel_padding)
-            .width(Length::Fill)
+        widgets::boxed(t, self.contents(t, column![header].spacing(space::XS)))
             .height(Length::Fill)
-            .style(crate::theme::style::panel(t))
             .into()
     }
 
@@ -1282,7 +1275,7 @@ impl State {
                 t,
                 button(mono(t, t.action(name)))
                     .padding(t.pad(2.0, 8.0))
-                    .style(style::segment_button(t, t.accent(), current))
+                    .style(style::segment_button(t, current))
                     .on_press_maybe((!current).then_some(Message::SetSplit(split))),
                 hint.into(),
             )

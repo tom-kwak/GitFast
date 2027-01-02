@@ -310,7 +310,7 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
             text_input("Find", &find.query)
                 .id(field(id))
                 .on_input(move |query| on(Message::Query(query)))
-                .font(widgets::text_font(t))
+                .font(widgets::text_font())
                 .size(t.font_size)
                 .padding(t.inline_field_pad())
                 .width(Length::Fill)
@@ -335,7 +335,7 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
     let bar = container(bar)
         .padding(t.pad(2.0, 4.0))
         .max_width(t.cols(58))
-        .style(style::floating_panel(t, t.border));
+        .style(style::floating_panel(t));
     let bar = widgets::press::on_press_first(opaque(bar), Some(on(Message::Focus)));
     Some(
         container(bar)

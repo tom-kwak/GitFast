@@ -104,7 +104,7 @@ impl State {
                 ("↶", t.accent())
             };
             let line = row![
-                widgets::pointer_mark(t, is_sel),
+                widgets::pointer_mark(t),
                 widgets::glyph(t, icon, color),
                 colored(
                     t,
@@ -132,11 +132,7 @@ impl State {
             list = list.push(now_line(t, "nothing left to undo"));
         }
         let header = row![
-            if t.look.neutral_controls {
-                widgets::window_title(t, "Undo history", t.accent())
-            } else {
-                colored(t, "UNDO HISTORY", t.accent())
-            },
+            widgets::window_title(t, "Undo history", t.accent()),
             space().width(Length::Fill),
             dim(t, "⏎ go back to here · esc"),
         ]
@@ -186,9 +182,6 @@ impl State {
 
 /// Where the tree is now, between what redo and undo would do.
 fn now_line<'a>(t: &'a Tokens, hint: &'static str) -> Element<'a, Message> {
-    if !t.look.neutral_controls {
-        return dim(t, format!("── now ── {hint} ──")).into();
-    }
     row![
         dim(t, "Now"),
         container(space().width(Length::Fill).height(1)).style(style::rule(t)),

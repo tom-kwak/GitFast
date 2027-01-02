@@ -78,7 +78,7 @@ impl Tokens {
         let keep = |radius: f32| if square { 0.0 } else { radius };
         self.look.radius = keep(studio.radius);
         self.look.control_radius = keep(studio.control_radius);
-        self.look.panel_radius = studio.panel_radius.map(keep);
+        self.look.panel_radius = keep(studio.panel_radius);
         self
     }
 
@@ -173,50 +173,33 @@ impl Tokens {
     pub fn accent(&self) -> Color {
         self.accent
     }
-    /// `color` as this look gives it to a control or a title: where controls
-    /// are neutral, the accent turns into a quiet gray. Other colors carry a
+    /// `color` as it is given to a control or a title: controls are
+    /// neutral, so the accent turns into a quiet gray. Other colors carry a
     /// meaning and stay.
     pub fn control(&self, color: Color) -> Color {
-        if self.look.neutral_controls && color == self.accent {
+        if color == self.accent {
             style::tint(self.dim, self.fg, 0.45)
         } else {
             color
         }
     }
     /// The name of a ref in a list. Its icon and section already say its
-    /// kind, so a neutral look writes it as plain text.
-    pub fn ref_name(&self, color: Color) -> Color {
-        if self.look.neutral_controls {
-            self.fg
-        } else {
-            color
-        }
+    /// kind, so it is plain text.
+    pub fn ref_name(&self) -> Color {
+        self.fg
     }
     /// Commit ids in lists.
     pub fn hash(&self) -> Color {
-        if self.look.neutral_controls {
-            self.dim
-        } else {
-            self.warning()
-        }
+        self.dim
     }
-    /// Behind the panels: one surface with the bars and the side bar in a
-    /// neutral look, else the panels' own background.
+    /// Behind the panels: one surface with the bars and the side bar.
     pub fn window(&self) -> Color {
-        if self.look.neutral_controls {
-            self.surface
-        } else {
-            self.bg
-        }
+        self.surface
     }
-    /// The resting line of the divider between two panels; cards on a
-    /// neutral surface are told apart by the gap alone.
+    /// The resting line of the divider between two panels; cards are told
+    /// apart by the gap alone.
     pub fn divider(&self) -> Color {
-        if self.look.neutral_controls {
-            Color::TRANSPARENT
-        } else {
-            self.border
-        }
+        Color::TRANSPARENT
     }
     /// Directory rows in file trees: faded so the files they hold stand out.
     pub fn folder(&self) -> Color {
@@ -278,23 +261,13 @@ impl Tokens {
 
     /// Width of a letter outside code, in monospace columns.
     pub fn letter_cols(&self, c: char) -> f32 {
-        if self.look.ui_font {
-            font::advance(c) * self.font_size / self.char_width()
-        } else if crate::widgets::virtual_list::char_columns(c) == 2 {
-            2.0
-        } else {
-            1.0
-        }
+        font::advance(c) * self.font_size / self.char_width()
     }
 
     /// Room for one glyph drawn by [`crate::widgets::glyph`]: a character,
     /// or the line icon in its place.
     pub fn glyph_width(&self) -> f32 {
-        if self.look.line_icons {
-            self.icon_size()
-        } else {
-            self.char_width()
-        }
+        self.icon_size()
     }
 
     /// Side of a line icon beside text of the base size.
@@ -364,39 +337,21 @@ impl Tokens {
     /// ring's round ones.
     pub fn ring_room(&self) -> f32 {
         // A square's corner clears an arc of radius r at r × (1 − 1/√2).
-        1.0 + (self.look.panel_radius.unwrap_or_default() * 0.3).ceil()
-    }
-
-    /// Room a panel leaves for the focus ring around it: a card wears the
-    /// ring on its own edge, a square panel just outside its outline.
-    pub fn focus_room(&self) -> f32 {
-        if self.look.panel_radius.is_some() {
-            0.0
-        } else {
-            1.0
-        }
+        1.0 + (self.look.panel_radius * 0.3).ceil()
     }
 
     /// Width of text outside code, from its [`TextWidth`].
     pub fn text_width(&self, width: TextWidth) -> f32 {
-        if self.look.ui_font {
-            width.em * self.font_size
-        } else {
-            self.cols(width.columns)
-        }
+        width.em * self.font_size
     }
 
     /// The same in monospace columns, whole ones that surely hold it.
     pub fn text_cols(&self, width: TextWidth) -> usize {
-        if self.look.ui_font {
-            // One more than the whole part: a sum of letters may come out
-            // a hair wider than the sum it is compared with.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let whole = (self.text_width(width) / self.char_width()) as usize;
-            whole + 1
-        } else {
-            width.columns
-        }
+        // One more than the whole part: a sum of letters may come out
+        // a hair wider than the sum it is compared with.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let whole = (self.text_width(width) / self.char_width()) as usize;
+        whole + 1
     }
 
     /// Height of a list row that is `factor` × the font size in the
@@ -412,12 +367,12 @@ impl Tokens {
 
     /// A section title as the look writes it ([`title_case`]).
     pub fn title(&self, title: &str) -> String {
-        title_case(&self.look, title)
+        title_case(title)
     }
 
     /// What a control does, as the look writes it ([`action_case`]).
     pub fn action(&self, label: &str) -> String {
-        action_case(&self.look, label)
+        action_case(label)
     }
 
     /// Font size for secondary text.
@@ -551,6 +506,7 @@ mod contrast_tests {
                 ("tag badge", t.tag()),
             ] {
                 pairs.push((name, color, fill(&style::badge(&t, color)(&theme))));
+                pairs.push((name, t.fg, fill(&style::count(&t)(&theme))));
             }
             for (what, text, under) in pairs {
                 let ratio = contrast_ratio(text, under);

@@ -173,11 +173,7 @@ fn line_height(t: &Tokens) -> f32 {
 /// The branch in a tab; its mark is an icon where the look draws them.
 fn head_label<'a>(t: &Tokens, head: &str) -> Element<'a, Message> {
     let label = format!("⎇ {head}");
-    if t.look.line_icons {
-        widgets::icon_text(t, &label, t.font_size, t.dim, None)
-    } else {
-        widgets::mono(t, label).into()
-    }
+    widgets::icon_text(t, &label, t.font_size, t.dim, None)
 }
 
 /// `⎇ main ▾`, which opens the list of the project's worktrees. On the
@@ -191,11 +187,7 @@ fn trees_button<'a>(
     is_active: bool,
     open: bool,
 ) -> Element<'a, Message> {
-    let mark: Element<'_, Message> = if t.look.line_icons {
-        widgets::glyph(t, "▾", if is_active { t.fg } else { t.dim })
-    } else {
-        widgets::mono(t, "▾").into()
-    };
+    let mark: Element<'_, Message> = widgets::glyph(t, "▾", if is_active { t.fg } else { t.dim });
     let part = |content: Element<'a, Message>| {
         button(container(content).center_y(line_height(t)))
             .padding([0.0, space::XS])
@@ -216,14 +208,10 @@ fn trees_button<'a>(
 /// `▾ N tabs`, which opens the list of them.
 fn list_button<'a>(t: &'a Tokens, n: usize, open: bool) -> Element<'a, Message> {
     let count = format!("▾ {n} tabs");
-    let label: Element<'_, Message> = if t.look.neutral_controls {
-        row![widgets::label(t, &count, t.dim), widgets::dim(t, "⌘P")]
-            .spacing(space::S)
-            .align_y(iced::Alignment::Center)
-            .into()
-    } else {
-        widgets::label(t, &format!("{count} ⌘P"), t.dim)
-    };
+    let label: Element<'_, Message> = row![widgets::label(t, &count, t.dim), widgets::dim(t, "⌘P")]
+        .spacing(space::S)
+        .align_y(iced::Alignment::Center)
+        .into();
     let button = button(label)
         .padding(t.pad(2.0, 8.0))
         .style(style::tab(t, open))
@@ -247,27 +235,17 @@ pub fn view<'a>(
     for (i, project) in projects.iter().enumerate() {
         let (shown, trees) = (project.shown, &tabs[project.trees.clone()]);
         let is_active = project.trees.contains(&active);
-        // A neutral look leaves the number to the tooltip.
-        let shortcut = if i < 9 && !t.look.neutral_controls {
-            format!("{}:", i + 1)
-        } else {
-            String::new()
-        };
         let name = title(&tabs[shown], compact && !is_active);
-        let asking = trees.iter().any(|tab| tab.terminal.asking()).then(|| {
-            // On a tab filled with the accent a yellow mark is lost.
-            if is_active && !t.look.soft_tabs {
-                widgets::mono(t, "?")
-            } else {
-                widgets::colored(t, "?", t.warning())
-            }
-        });
+        let asking = trees
+            .iter()
+            .any(|tab| tab.terminal.asking())
+            .then(|| widgets::colored(t, "?", t.warning()));
         let open = open_at == Some(i);
         let (name, head) = match name.split_once(" ⎇ ") {
             Some((name, head)) => (name, Some(head)),
             None => (&*name, None),
         };
-        let name = widgets::mono(t, format!("{shortcut}{name}"));
+        let name = widgets::mono(t, name.to_owned());
         let head = head.map(|head| head_label(t, head));
         let head: Option<Element<'_, Message>> = if has_trees(tabs, project) {
             Some(trees_button(t, head, shown, is_active, open))

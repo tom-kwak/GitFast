@@ -715,7 +715,6 @@ const TAB_BAR: f32 = 60.0;
 /// starts with a capital, a title is in sentence case, and the glyph before
 /// either is drawn as an icon.
 fn written(label: &str) -> Vec<String> {
-    let look = crate::theme::Look::STUDIO;
     let words = label
         .split_once(' ')
         .filter(|(mark, _)| !mark.chars().any(char::is_alphanumeric))
@@ -723,9 +722,9 @@ fn written(label: &str) -> Vec<String> {
     let mut all = vec![label.to_owned()];
     for text in [label, words] {
         all.push(text.to_owned());
-        all.push(crate::theme::action_case(&look, text));
+        all.push(crate::theme::action_case(text));
         if !text.chars().any(char::is_lowercase) {
-            all.push(crate::theme::title_case(&look, text));
+            all.push(crate::theme::title_case(text));
         }
     }
     all.retain(|text| !text.is_empty());

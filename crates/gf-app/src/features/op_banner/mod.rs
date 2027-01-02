@@ -5,10 +5,10 @@
 
 use crate::theme::space as scale;
 use gf_git::{BisectProgress, RepoState};
-use iced::widget::{container, row, space};
+use iced::widget::{row, space};
 use iced::{Element, Length};
 
-use crate::theme::{Tokens, style};
+use crate::theme::Tokens;
 use crate::widgets::{self, colored, dim};
 
 #[derive(Debug, Clone)]
@@ -49,11 +49,7 @@ pub fn left_changes<'a>(t: &'a Tokens, stash: &gf_core::model::StashEntry) -> El
     ]
     .spacing(scale::M)
     .align_y(iced::Alignment::Center);
-    container(bar)
-        .padding(t.pad(3.0, 8.0))
-        .width(Length::Fill)
-        .style(style::banner(t, t.accent(), 0.12))
-        .into()
+    widgets::banner(t, widgets::Tone::Info, bar)
 }
 
 pub fn view<'a>(
@@ -160,11 +156,5 @@ pub fn view<'a>(
         bar = bar.push(widgets::danger_button(t, "abort", Some(Message::Abort)));
     }
 
-    Some(
-        container(bar)
-            .padding(t.pad(3.0, 8.0))
-            .width(Length::Fill)
-            .style(style::banner(t, t.warning(), 0.15))
-            .into(),
-    )
+    Some(widgets::banner(t, widgets::Tone::Warning, bar))
 }

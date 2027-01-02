@@ -51,29 +51,20 @@ pub(crate) const PUSH_ARROW: &str = "⇡";
 /// ([`crate::platform::keys::local`]); the same holds for [`dim`].
 pub fn mono<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
     text(crate::platform::keys::local(s.into_fragment()))
-        .font(text_font(t))
+        .font(text_font())
         .size(t.font_size)
 }
 
 /// The font of text outside code; text fields use it too.
-pub fn text_font(t: &Tokens) -> iced::Font {
-    if t.look.ui_font {
-        crate::theme::font::UI
-    } else {
-        crate::platform::mono_font()
-    }
+pub fn text_font() -> iced::Font {
+    crate::theme::font::UI
 }
 
-/// [`text_font`] for titles: semibold where the look has a UI font.
-pub fn title_font(t: &Tokens) -> iced::Font {
-    let font = text_font(t);
-    if t.look.ui_font {
-        iced::Font {
-            weight: iced::font::Weight::Semibold,
-            ..font
-        }
-    } else {
-        font
+/// [`text_font`] for titles: semibold.
+pub fn title_font() -> iced::Font {
+    iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..text_font()
     }
 }
 
@@ -92,8 +83,7 @@ pub fn glyph_for<'a, M: 'a>(
     color: Color,
 ) -> Element<'a, M> {
     let mut chars = glyph.chars();
-    if t.look.line_icons
-        && let (Some(c), None) = (chars.next(), chars.next())
+    if let (Some(c), None) = (chars.next(), chars.next())
         && let Some(icon) = icon::icon(c, word, t.icon_size(), color)
     {
         return named(icon.into(), glyph, t.icon_size());
@@ -113,21 +103,12 @@ pub(crate) fn named<'a, M: 'a>(icon: Element<'a, M>, glyph: &str, size: f32) -> 
 
 /// How wide a [`glyph`] is, about: what lines up with one goes by it.
 pub fn mark_width(t: &Tokens) -> f32 {
-    if t.look.line_icons {
-        t.icon_size()
-    } else {
-        t.char_width()
-    }
+    t.icon_size()
 }
 
-/// The `×` of a tab or a row, inside its button: an icon in `color` where
-/// the look draws them, else text in the color the button's style gives.
+/// The `×` of a tab or a row, inside its button: an icon in `color`.
 pub fn close_mark<'a, M: 'a>(t: &Tokens, color: Color) -> Element<'a, M> {
-    if t.look.line_icons {
-        glyph(t, "×", color)
-    } else {
-        mono(t, "×").into()
-    }
+    glyph(t, "×", color)
 }
 
 /// The text of a control with icon glyphs in it (`⇣ pull`, `actions ▾`):
@@ -173,9 +154,6 @@ fn icon_words<'a, M: 'a>(
             .color_maybe(text_color)
             .wrapping(wrapping)
     };
-    if !t.look.line_icons {
-        return words(written).into();
-    }
     let (lead, rest, trail) = icon::split(written);
     let side = (size * 1.1).round();
     row![
@@ -200,29 +178,21 @@ fn icon_words<'a, M: 'a>(
 /// Title of a floating window or dialog: `┌─ TITLE ` in `color` as a TUI
 /// box starts, or a plain semibold title.
 pub fn window_title<'a>(t: &Tokens, title: &str, color: Color) -> Text<'a> {
-    if t.look.neutral_controls {
-        let color = if color == t.accent() { t.fg } else { color };
-        return colored(t, title.to_owned(), color)
-            .font(title_font(t))
-            .size(t.font_size + 1.0);
-    }
-    colored(t, format!("┌─ {title} "), color)
+    let color = if color == t.accent() { t.fg } else { color };
+    colored(t, title.to_owned(), color)
+        .font(title_font())
+        .size(t.font_size + 1.0)
 }
 
-/// A line of a dialog: behind the box's `│` in a TUI, else as it is.
-pub fn box_line(t: &Tokens, line: impl std::fmt::Display) -> String {
-    if t.look.neutral_controls {
-        line.to_string().trim_start().to_owned()
-    } else {
-        format!("│ {line}")
-    }
+/// A line of a dialog, without its indent.
+pub fn box_line(line: impl std::fmt::Display) -> String {
+    line.to_string().trim_start().to_owned()
 }
 
-/// The `▸` before the selected row of a list. A neutral look leaves it to
-/// the row's highlight.
-pub fn pointer_mark<'a>(t: &Tokens, selected: bool) -> Text<'a> {
-    let shown = selected && !t.look.neutral_controls;
-    colored(t, if shown { "▸" } else { " " }, t.accent())
+/// The room before a row of a list; the row's highlight marks the selected
+/// one.
+pub fn pointer_mark<'a>(t: &Tokens) -> Text<'a> {
+    mono(t, " ")
 }
 
 /// The `›` before the current one of a list's choices; the others keep its
@@ -235,9 +205,6 @@ pub fn current_mark<'a, M: 'a>(t: &Tokens, current: bool) -> Element<'a, M> {
 
 /// A thin line between two groups on a bar: `│`, or a short rule.
 pub fn separator<'a, M: 'a>(t: &Tokens) -> Element<'a, M> {
-    if !t.look.neutral_controls {
-        return dim(t, "│").into();
-    }
     container(iced::widget::space().width(1).height(t.font_size))
         .style(style::rule(t))
         .into()
@@ -259,7 +226,7 @@ pub fn colored<'a>(t: &Tokens, s: impl text::IntoFragment<'a>, color: Color) -> 
 /// [`dim`], naming shortcuts as written even where the user moved them.
 pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
     text(crate::platform::keys::as_is(s.into_fragment()))
-        .font(text_font(t))
+        .font(text_font())
         .size(t.small())
         .color(t.dim)
 }
@@ -296,7 +263,7 @@ fn marked_runs(name: &str, marks: &[usize]) -> Vec<(String, bool)> {
 /// Secondary (dim) text.
 pub fn dim<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
     text(crate::platform::keys::local(s.into_fragment()))
-        .font(text_font(t))
+        .font(text_font())
         .size(t.small())
         .color(t.dim)
 }
@@ -316,22 +283,11 @@ fn button_label<'a, M: 'a>(
     color: Color,
     wrapping: text::Wrapping,
 ) -> Element<'a, M> {
-    if t.look.bracketed_labels {
-        let label = match shortcut {
-            Some(k) => format!("[ {label} {k} ]"),
-            None => format!("[ {label} ]"),
-        };
-        return mono(t, label).wrapping(wrapping).into();
-    }
     let label = icon_words(t, label, t.font_size, color, None, wrapping);
     match shortcut {
         Some(k) => {
             let key = mono(t, k.to_owned()).size(t.small()).wrapping(wrapping);
-            let key = if t.look.neutral_controls {
-                key.color(t.dim)
-            } else {
-                key
-            };
+            let key = key.color(t.dim);
             row![label, key]
                 .spacing(space::S)
                 .align_y(iced::Alignment::Center)
@@ -409,7 +365,7 @@ pub fn inline_button_maybe<'a, M: Clone + 'a>(
 fn inline_padding(t: &Tokens) -> Padding {
     let padding = t.look.button_padding;
     // A pixel of the row stays free around a filled button.
-    let y = if t.look.neutral_controls { 1.0 } else { 2.0 };
+    let y = 1.0;
     Padding {
         top: padding.top.min(y),
         bottom: padding.bottom.min(y),
@@ -452,9 +408,6 @@ pub fn primary_button<'a, M: Clone + 'a>(
     shortcut: Option<&str>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    if !t.look.neutral_controls {
-        return text_button(t, label, shortcut, on_press);
-    }
     let shown = if on_press.is_some() { t.bg } else { t.dim };
     // The key takes the button's text color: gray would be lost on the fill.
     let key = shortcut.map(|k| mono(t, k.to_owned()).size(t.small()));
@@ -485,7 +438,7 @@ pub fn danger_button<'a, M: Clone + 'a>(
 pub fn badge<'a, M: 'a>(t: &'a Tokens, written: &str, color: Color) -> Element<'a, M> {
     let label = written.strip_prefix('(').and_then(|s| s.strip_suffix(") "));
     match label {
-        Some(label) if !t.look.paren_badges => row![
+        Some(label) => row![
             container(colored(t, label.to_owned(), color).wrapping(text::Wrapping::None))
                 .padding(Padding::from([0.0, t.char_width()]))
                 .style(style::badge(t, color)),
@@ -500,15 +453,87 @@ pub fn badge<'a, M: 'a>(t: &'a Tokens, written: &str, color: Color) -> Element<'
 
 /// The number of local changes on the working tree's tab, as a yellow pill
 /// ([`style::change_count`]).
-pub fn change_count<'a, M: 'a>(t: &'a Tokens, count: usize, selected: bool) -> Element<'a, M> {
-    container(
-        mono(t, count.to_string())
-            .size(t.small())
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([0.0, t.char_width() * 0.75]))
-    .style(style::change_count(t, selected))
+pub fn change_count<'a, M: 'a>(t: &'a Tokens, count: usize) -> Element<'a, M> {
+    pill(t, count.to_string())
+        .style(style::change_count(t))
+        .into()
+}
+
+/// How many things a section holds, beside its title.
+pub fn count_badge<'a, M: 'a>(t: &'a Tokens, count: impl ToString) -> Element<'a, M> {
+    pill(t, count.to_string()).style(style::count(t)).into()
+}
+
+fn pill<'a, M: 'a>(t: &Tokens, text: String) -> iced::widget::Container<'a, M> {
+    container(mono(t, text).size(t.small()).wrapping(text::Wrapping::None))
+        .padding(Padding::from([0.0, t.char_width() * 0.75]))
+}
+
+/// A panel's title with how many things it lists.
+pub fn counted_title<'a, M: 'a>(
+    t: &'a Tokens,
+    title: &str,
+    count: impl ToString,
+) -> Element<'a, M> {
+    row![
+        panel_title(t, title).wrapping(text::Wrapping::None),
+        count_badge(t, count),
+    ]
+    .spacing(space::S)
+    .align_y(iced::Alignment::Center)
     .into()
+}
+
+/// What a [`banner`] is about.
+#[derive(Debug, Clone, Copy)]
+pub enum Tone {
+    /// An operation is in progress and waits for the user.
+    Warning,
+    /// Something of the user's to take back.
+    Info,
+    /// An offer: the accent would read as an error here.
+    Offer,
+}
+
+/// A bar across the top of a view, with its words and what to do about it.
+pub fn banner<'a, M: 'a>(
+    t: &'a Tokens,
+    tone: Tone,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let (color, amount) = match tone {
+        Tone::Warning => (t.warning(), 0.15),
+        Tone::Info => (t.accent(), 0.12),
+        Tone::Offer => (t.border, 0.25),
+    };
+    container(content)
+        .padding(t.pad(3.0, 8.0))
+        .width(Length::Fill)
+        .style(style::banner(t, color, amount))
+        .into()
+}
+
+/// A panel's box with the room a panel leaves, as wide as it is given.
+pub fn boxed<'a, M: 'a>(
+    t: &'a Tokens,
+    content: impl Into<Element<'a, M>>,
+) -> iced::widget::Container<'a, M> {
+    container(content)
+        .padding(t.look.panel_padding)
+        .width(Length::Fill)
+        .style(style::panel(t))
+}
+
+/// Things that belong together in a panel's box, edge to edge; a caller
+/// whose content has no room of its own adds the padding.
+pub fn card<'a, M: 'a>(
+    t: &'a Tokens,
+    content: impl Into<Element<'a, M>>,
+) -> iced::widget::Container<'a, M> {
+    container(content)
+        .padding(1)
+        .width(Length::Fill)
+        .style(style::panel(t))
 }
 
 /// A short status word beside a name (`EDITING`, `locked`), with how long
@@ -522,12 +547,7 @@ pub fn status_tag<'a, M: 'a>(
     age: Option<String>,
     color: Color,
 ) -> Element<'a, M> {
-    let word = if t.look.paren_badges {
-        word
-    } else {
-        word.to_uppercase()
-    };
-    name_tag(t, word, age, color)
+    name_tag(t, word.to_uppercase(), age, color)
 }
 
 /// [`status_tag`] for a name (`Claude 2m`): written as given in every look.
@@ -537,13 +557,6 @@ pub fn name_tag<'a, M: 'a>(
     age: Option<String>,
     color: Color,
 ) -> Element<'a, M> {
-    if t.look.paren_badges {
-        let text = match age {
-            Some(age) => format!("{name} {age}"),
-            None => name,
-        };
-        return colored(t, text, color).size(t.small()).into();
-    }
     let pill = container(
         colored(t, name, color)
             .size((t.small() - 1.5).max(8.0))
@@ -733,23 +746,9 @@ pub fn tip_at_cursor<'a, M: 'a>(
     .into()
 }
 
-/// A panel's title line: `─ TITLE ` (dim, or `━ TITLE ` in `accent`) in the
-/// terminal look, `Title` in the modern one.
-pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'a> {
-    if t.look.neutral_controls {
-        return mono(t, t.title(title)).font(title_font(t)).color(t.fg);
-    }
-    if t.look.sentence_case {
-        let label = mono(t, t.title(title)).size(t.small());
-        return match accent {
-            Some(color) => label.color(color),
-            None => label.color(style::tint(t.dim, t.fg, 0.4)),
-        };
-    }
-    match accent {
-        Some(color) => colored(t, format!("━ {title} "), color).size(t.small()),
-        None => dim(t, format!("─ {title} ")),
-    }
+/// A panel's title line.
+pub fn panel_title<'a>(t: &Tokens, title: &str) -> Text<'a> {
+    mono(t, t.title(title)).font(title_font()).color(t.fg)
 }
 
 /// Height of a panel's title line. As tall as a text button where the look
@@ -759,7 +758,7 @@ fn header_height(t: &Tokens) -> Length {
     Length::Fixed(t.control_height())
 }
 
-/// A titled, bordered panel: `─ TITLE ─────` header over its content,
+/// A titled panel: a header over its content,
 /// with a control at the right end of the title line (e.g. the section's
 /// own collapse button; `space()` for none).
 pub fn panel_with_action<'a, M: 'a>(
@@ -768,11 +767,11 @@ pub fn panel_with_action<'a, M: 'a>(
     action: impl Into<Element<'a, M>>,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    panel_with_header(t, panel_title(t, &title, None), action, content)
+    panel_with_header(t, panel_title(t, &title), action, content)
 }
 
 /// [`panel_with_action`] with a title line of its own (e.g. part of it
-/// in another color); `title` should start with `─ ` as [`panel_title`]'s does.
+/// in another color).
 pub fn panel_with_header<'a, M: 'a>(
     t: &'a Tokens,
     title: impl Into<Element<'a, M>>,
@@ -799,7 +798,7 @@ pub fn panel_fit_with_action<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
     let header = row![
-        container(panel_title(t, &title, None)).width(Length::Fill),
+        container(panel_title(t, &title)).width(Length::Fill),
         action.into()
     ]
     .height(header_height(t))
@@ -820,7 +819,7 @@ pub fn side_panel<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
     let header = row![
-        container(panel_title(t, &title, None)).width(Length::Fill),
+        container(panel_title(t, &title)).width(Length::Fill),
         action.into()
     ]
     .height(header_height(t))
@@ -951,45 +950,6 @@ pub fn underlined<'a, M: 'a>(
     .into()
 }
 
-/// [`panel_with_action`] with a colored border and title and no control,
-/// e.g. `━ LOCAL CHANGES`.
-pub fn accent_panel<'a, M: 'a>(
-    t: &'a Tokens,
-    title: String,
-    accent: Color,
-    content: impl Into<Element<'a, M>>,
-) -> Element<'a, M> {
-    let title = container(panel_title(t, &title, Some(accent))).center_y(header_height(t));
-    container(column![title, content.into()].spacing(space::XS))
-        .padding(t.look.panel_padding)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(style::accent_panel(t, accent))
-        .into()
-}
-
-/// Accent panel with a compact control beside the title.
-pub fn accent_panel_with_action<'a, M: 'a>(
-    t: &'a Tokens,
-    title: String,
-    accent: Color,
-    action: Element<'a, M>,
-    content: Element<'a, M>,
-) -> Element<'a, M> {
-    let header = row![
-        panel_title(t, &title, Some(accent)).width(Length::Fill),
-        action,
-    ]
-    .height(header_height(t))
-    .align_y(iced::Alignment::Center);
-    container(column![header, content].spacing(space::XS))
-        .padding(t.look.panel_padding)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(style::accent_panel(t, accent))
-        .into()
-}
-
 /// One tab of a [`collapsed_strips`] stack.
 pub struct StripTab<'a, M> {
     pub label: &'a str,
@@ -1085,13 +1045,8 @@ pub fn spinner_frame(tick: usize) -> &'static str {
 }
 
 /// Label/value pair for the status line: `⎇ main`.
-pub fn status_item<'a, M: 'a>(
-    t: &Tokens,
-    icon: &'a str,
-    value: String,
-    color: Color,
-) -> Element<'a, M> {
-    let value = colored(t, value, t.ref_name(color)).wrapping(text::Wrapping::None);
+pub fn status_item<'a, M: 'a>(t: &Tokens, icon: &'a str, value: String) -> Element<'a, M> {
+    let value = colored(t, value, t.ref_name()).wrapping(text::Wrapping::None);
     row![glyph(t, icon, t.dim), value]
         .spacing(space::XS)
         .align_y(iced::Alignment::Center)

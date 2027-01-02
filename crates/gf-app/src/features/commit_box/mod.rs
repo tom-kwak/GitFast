@@ -299,7 +299,7 @@ impl Feature for State {
                     .id(SUMMARY_ID)
                     .on_input(Message::Summary)
                     .on_submit(Message::SummaryDone)
-                    .font(widgets::text_font(t))
+                    .font(widgets::text_font())
                     .size(t.font_size)
                     .padding(t.field_pad())
                     .style(style::field_input(t))

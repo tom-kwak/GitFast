@@ -812,7 +812,7 @@ fn commit_row<'a>(
         });
     }
     let mut summary = Row::new();
-    let count_color = if t.look.neutral_controls { t.dim } else { t.fg };
+    let count_color = t.dim;
     let mut parts = line_text.parts.into_iter().peekable();
     while let Some((text, kind)) = parts.next() {
         if let (None, Some(m)) = (kind, &marks) {
@@ -1241,11 +1241,7 @@ fn detail<'a>(
 
 /// A line of the commit details, its value in one column with the others'.
 fn field<'a>(t: &Tokens, label: &'static str, value: iced::widget::Text<'a>) -> Row<'a, Message> {
-    let label = if t.look.neutral_controls {
-        dim(t, label.trim_end_matches(':'))
-    } else {
-        mono(t, label)
-    };
+    let label = dim(t, label.trim_end_matches(':'));
     row![label.width(Length::Fixed(t.cols(8))), value].align_y(iced::Alignment::Center)
 }
 
@@ -1369,9 +1365,10 @@ impl State {
 
         // One line for the title, what is listed and the controls: the
         // commits get the height.
-        let panel = |title: &str, content: Element<'a, Message>| {
+        let panel = |title: &str, count: Option<String>, content: Element<'a, Message>| {
             let title = row![
-                widgets::panel_title(t, title, None).wrapping(Wrapping::None),
+                widgets::panel_title(t, title).wrapping(Wrapping::None),
+                count.map(|count| widgets::count_badge(t, count)),
                 scope.map(|scope| scope_label(t, scope)),
             ]
             .spacing(t.gap(8.0))
@@ -1379,22 +1376,27 @@ impl State {
             widgets::panel_with_header(t, title, toolbar, content)
         };
         let Some(snap) = cx.snapshot else {
-            return panel("HISTORY", widgets::empty_hint(t, "loading…"));
+            return panel("HISTORY", None, widgets::empty_hint(t, "loading…"));
         };
         // The search owns the panel even while a branch history loads: its
         // field has the keyboard.
         if self.search.is_some() {
-            return panel("FIND IN HISTORY", self.history_search_view(t, all, snap));
+            return panel(
+                "FIND IN HISTORY",
+                None,
+                self.history_search_view(t, all, snap),
+            );
         }
         if self.loading {
-            return panel("HISTORY", widgets::empty_hint(t, "loading history…"));
+            return panel("HISTORY", None, widgets::empty_hint(t, "loading history…"));
         }
         let Some(history) = self.history(snap) else {
-            return panel("HISTORY", space().into());
+            return panel("HISTORY", None, space().into());
         };
         if history.commits.is_empty() {
             return panel(
                 "HISTORY",
+                None,
                 widgets::empty_hint(
                     t,
                     "no commits yet — open the working tree (⌘E) to stage and commit",
@@ -1464,7 +1466,7 @@ impl State {
         }
         let count = history.commits.len();
         let more = if history.more { "+" } else { "" };
-        panel(&format!("HISTORY ({count}{more})"), content.into())
+        panel("HISTORY", Some(format!("{count}{more}")), content.into())
     }
 }
 
