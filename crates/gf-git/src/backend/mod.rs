@@ -153,6 +153,13 @@ pub trait FileOps {
         expected: &str,
         text: &str,
     ) -> impl Future<Output = Result<()>> + Send;
+
+    /// Makes an empty file at `path`, and the folders it needs. Refused
+    /// when something is there already.
+    fn create_file(&self, path: &Path) -> impl Future<Output = Result<()>> + Send;
+
+    /// [`Self::create_file`] for a folder.
+    fn create_folder(&self, path: &Path) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Resolving merge conflicts in the working tree.

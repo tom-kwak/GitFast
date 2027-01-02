@@ -219,6 +219,11 @@ impl Repository {
     pub async fn ignored_files(&self) -> Result<crate::ops::grep::IgnoredFiles> {
         self.cli.ignored_files().await
     }
+
+    /// Folders with nothing tracked in them, not ignored.
+    pub async fn untracked_folders(&self) -> Result<Vec<std::path::PathBuf>> {
+        self.cli.untracked_folders().await
+    }
     /// Whether the ignore rules leave `path` out.
     pub async fn is_ignored(&self, path: &Path) -> Result<bool> {
         self.cli.is_ignored(path).await
@@ -289,6 +294,14 @@ impl Repository {
     /// Replaces a work tree file that still holds `expected`.
     pub async fn save_file(&self, path: &Path, expected: &str, text: &str) -> Result<()> {
         FileOps::save_file(&self.cli, path, expected, text).await
+    }
+    /// Makes an empty file in the work tree.
+    pub async fn create_file(&self, path: &Path) -> Result<()> {
+        FileOps::create_file(&self.cli, path).await
+    }
+    /// Makes an empty folder in the work tree.
+    pub async fn create_folder(&self, path: &Path) -> Result<()> {
+        FileOps::create_folder(&self.cli, path).await
     }
 
     // ---- ConflictOps

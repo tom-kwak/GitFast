@@ -291,6 +291,37 @@ impl CliBackend {
         Ok(parse_ignored(&out.stdout))
     }
 
+    /// The folders with nothing tracked in them that the ignore rules do
+    /// not leave out. The empty ones among them are in no list of files.
+    pub(crate) async fn untracked_folders(&self) -> Result<Vec<PathBuf>> {
+        if self.handle().is_bare() {
+            return Ok(Vec::new());
+        }
+        let cmd = self
+            .command([
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-standard",
+                "--directory",
+            ])
+            .read_only();
+        let options = RunOptions {
+            line_limit: Some(LineLimit {
+                lines: FILE_LIST_LIMIT,
+                line_bytes: 4096,
+                separator: 0,
+            }),
+            ..RunOptions::default()
+        };
+        let out = self.runner().run_with(&cmd, options).await?;
+        Ok(split_records(&out.stdout, 0)
+            .filter_map(|record| record.strip_suffix(b"/"))
+            .take(FILE_LIST_LIMIT)
+            .map(bytes_to_path)
+            .collect())
+    }
+
     /// Whether the ignore rules leave `path` out. A tracked file is not.
     pub(crate) async fn is_ignored(&self, path: &Path) -> Result<bool> {
         let cmd = self

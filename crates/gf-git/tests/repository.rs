@@ -869,3 +869,37 @@ async fn saving_a_file_keeps_its_mode_and_never_follows_links() {
         "b"
     );
 }
+
+#[tokio::test]
+async fn a_new_file_is_made_with_its_folders_and_overwrites_nothing() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    let r = open(&repo).await;
+    r.create_file(Path::new("one/two/b.txt")).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("one/two/b.txt")).unwrap(),
+        ""
+    );
+    assert!(r.create_file(Path::new("a.txt")).await.is_err());
+    assert!(r.create_file(Path::new("one")).await.is_err());
+    assert!(r.create_file(Path::new("a.txt/c")).await.is_err());
+    assert!(r.create_file(Path::new("../x")).await.is_err());
+    assert!(r.create_file(Path::new(".GIT/hooks/x")).await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a\n"
+    );
+}
+
+#[tokio::test]
+async fn a_new_folder_is_made_and_reported_as_untracked() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", "a\n");
+    repo.commit_all("first");
+    let r = open(&repo).await;
+    r.create_folder(Path::new("src/new")).await.unwrap();
+    assert!(repo.path().join("src/new").is_dir());
+    assert_eq!(r.untracked_folders().await.unwrap(), [Path::new("src/new")]);
+    assert!(r.create_folder(Path::new("src")).await.is_err());
+    assert!(r.create_folder(Path::new(".git/x")).await.is_err());
+}

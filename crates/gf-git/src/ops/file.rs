@@ -19,6 +19,38 @@ impl FileOps for CliBackend {
             .await
             .map_err(|e| GfError::Other(e.to_string()))?
     }
+
+    async fn create_file(&self, path: &Path) -> Result<()> {
+        let full = self.new_path(path).await?;
+        tokio::task::spawn_blocking(move || new_entry(&full, false))
+            .await
+            .map_err(|e| GfError::Other(e.to_string()))?
+    }
+
+    async fn create_folder(&self, path: &Path) -> Result<()> {
+        let full = self.new_path(path).await?;
+        tokio::task::spawn_blocking(move || new_entry(&full, true))
+            .await
+            .map_err(|e| GfError::Other(e.to_string()))?
+    }
+}
+
+/// Makes an empty file or folder, and the folders around it.
+fn new_entry(full: &Path, folder: bool) -> Result<()> {
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).at(parent)?;
+    }
+    let made = if folder {
+        std::fs::create_dir(full)
+    } else {
+        std::fs::File::create_new(full).map(drop)
+    };
+    match made {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(GfError::Other("it is there already".into()))
+        }
+        made => made.at(full),
+    }
 }
 
 impl CliBackend {
@@ -49,6 +81,16 @@ impl CliBackend {
             }
         }
         Ok(full)
+    }
+
+    /// [`Self::edited_path`] for something to be made.
+    async fn new_path(&self, path: &Path) -> Result<PathBuf> {
+        // Git's own folder is not part of the work tree, whatever the case.
+        let git = |part: Component<'_>| part.as_os_str().eq_ignore_ascii_case(".git");
+        if path.components().any(git) {
+            return Err(GfError::Other("`.git` belongs to Git".into()));
+        }
+        self.edited_path(path).await
     }
 }
 
