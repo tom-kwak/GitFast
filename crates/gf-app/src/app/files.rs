@@ -176,7 +176,11 @@ impl App {
         };
         let was_shown = tab.files.viewer().is_some_and(|v| v.request() == request);
         match tab.files.remove(request) {
-            Some(next) => self.switch_file(id, next),
+            // The list has moved on to it already, the screen has not.
+            Some(next) => {
+                let shown = self.show_open_file(id, next, true);
+                Task::batch([shown, self.reveal_file_tab(id)])
+            }
             None => {
                 if was_shown {
                     self.focus_pane(Pane::Tree);
@@ -188,18 +192,22 @@ impl App {
 
     /// Puts an open file on the right, its tab scrolled into view.
     pub(super) fn switch_file(&mut self, id: RepoId, request: u64) -> Task<Message> {
-        let shown = self.show_open_file(id, request);
-        let revealed = self
-            .tab_mut(id)
-            .map_or_else(Task::none, |tab| tab.files.reveal_tab());
-        Task::batch([shown, revealed])
+        let stays = self.files_viewer(id) == Some(Viewer::Files(id, request));
+        let shown = self.show_open_file(id, request, !stays);
+        Task::batch([shown, self.reveal_file_tab(id)])
+    }
+
+    /// Scrolls the strip to the shown file's tab.
+    fn reveal_file_tab(&mut self, id: RepoId) -> Task<Message> {
+        self.tab_mut(id)
+            .map_or_else(Task::none, |tab| tab.files.reveal_tab())
     }
 
     /// [`Self::switch_file`] with the strip left where it is: its own tab
     /// was picked, and it must not move from under the pointer.
-    fn show_open_file(&mut self, id: RepoId, request: u64) -> Task<Message> {
+    /// `came`: another file was on screen, so this one is checked anew.
+    fn show_open_file(&mut self, id: RepoId, request: u64, came: bool) -> Task<Message> {
         let at = Viewer::Files(id, request);
-        let stays = self.files_viewer(id) == Some(at);
         let tokens = self.tokens.clone();
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
@@ -209,7 +217,7 @@ impl App {
         let Some(viewer) = tab.files.viewer_mut() else {
             return Task::none();
         };
-        let (task, blame) = if stays {
+        let (task, blame) = if !came {
             (viewer.restore_scroll(), false)
         } else {
             viewer.come_back(repo)
@@ -301,7 +309,10 @@ impl App {
             None => Task::none(),
             Some(Output::Show { path, preview }) => self.show_file(id, path, None, None, preview),
             Some(Output::Expand) => self.files_due(id),
-            Some(Output::SwitchTo(request)) => self.show_open_file(id, request),
+            Some(Output::SwitchTo(request)) => {
+                let stays = self.files_viewer(id) == Some(Viewer::Files(id, request));
+                self.show_open_file(id, request, !stays)
+            }
             Some(Output::CloseTab(request)) => self.close_file_tab(id, request),
             Some(Output::Find) => self.find_from_files(),
             Some(Output::Menu(menu)) => {

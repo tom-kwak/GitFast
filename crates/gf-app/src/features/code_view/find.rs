@@ -307,6 +307,12 @@ impl State {
         )
     }
 
+    /// Whether the find bar has its replace row.
+    #[cfg(test)]
+    pub fn replacing(&self) -> bool {
+        self.find.replacing()
+    }
+
     /// The line marked in the editor.
     #[cfg(test)]
     pub fn marked_line(&self) -> Option<usize> {
