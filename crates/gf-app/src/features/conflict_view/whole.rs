@@ -2,6 +2,7 @@
 //! from: one side deleted it, it is no text, it is too long, or its markers
 //! are gone. Says which, and shows what would be kept.
 
+use crate::theme::space as scale;
 use std::path::Path;
 
 use gf_git::{Content, Side};
@@ -390,7 +391,7 @@ impl State {
         let mut top = column![mono(t, what), dim(t, then)].spacing(t.gap(4.0));
         if file.listing.is_none() {
             // Nothing to read below: at least what the versions are.
-            let mut versions = column![].spacing(2);
+            let mut versions = column![].spacing(scale::XXS);
             for (i, name) in [None, Some(0), Some(1)].into_iter().enumerate() {
                 let content = &file.original.contents[i];
                 if i == 0 && *content == Content::Missing {

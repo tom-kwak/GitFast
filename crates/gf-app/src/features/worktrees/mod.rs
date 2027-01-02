@@ -67,6 +67,7 @@
 //! makes the branch, else read from git, else guessed; see
 //! `gf_git::WorktreeStatus::base`).
 
+use crate::theme::space as scale;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1576,7 +1577,7 @@ impl State {
                     t.control(color),
                     Some(color),
                 ))
-                .padding(Padding::from([0, 4]))
+                .padding(Padding::from([0.0, scale::XS]))
                 .style(style::quiet_button(t, color))
                 .on_press(on),
                 hint,
@@ -2070,7 +2071,7 @@ fn line<'a>(
         container(mark).width(Length::Fixed(gutter(t))),
         container(body).width(Length::Fill).clip(true),
         Row::with_children(badges)
-            .spacing(6)
+            .spacing(scale::S)
             .align_y(Alignment::Center),
     ]
     .spacing(SPACING)
@@ -2180,7 +2181,7 @@ impl Feature for State {
     fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;
         let finished = self.cards.iter().filter(|c| c.finished()).count();
-        let mut actions = row![].spacing(4).align_y(Alignment::Center);
+        let mut actions = row![].spacing(scale::XS).align_y(Alignment::Center);
         if self.has_missing() {
             actions = actions.push(widgets::tip(
                 t,

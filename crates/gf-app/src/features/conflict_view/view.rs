@@ -1,6 +1,7 @@
 //! The three texts side by side, what can be done with each conflict beside
 //! its lines, and the files around the open one.
 
+use crate::theme::space as scale;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -98,7 +99,7 @@ impl Geometry {
 
 pub(super) fn title(content: Element<'_, Message>, portion: u16) -> Element<'_, Message> {
     container(content)
-        .padding([0, 4])
+        .padding([0.0, scale::XS])
         .width(Length::FillPortion(portion))
         .height(Length::Fill)
         .align_y(iced::Alignment::Center)
@@ -116,7 +117,7 @@ pub(super) fn title_bar<'a>(
         .height(1)
         .style(style::rule(t));
     column![container(titles).height(row_height(t) + t.gap(4.0)), line]
-        .spacing(2)
+        .spacing(scale::XXS)
         .into()
 }
 
@@ -479,7 +480,7 @@ impl State {
             title_bar(t, titles),
             column![row![panes, scrollbar].height(Length::Fill), rails].height(Length::Fill)
         ]
-        .spacing(2)
+        .spacing(scale::XXS)
         .height(Length::Fill)
         .into()
     }
@@ -991,7 +992,7 @@ impl State {
         #[allow(clippy::cast_precision_loss)]
         let height = count.min(MOST_FILES) as f32 * height;
         let list = container(list)
-            .padding(4)
+            .padding(scale::XS)
             .height(height + 8.0)
             .style(style::floating_panel(t, t.border));
         // Presses on it are not for the code behind.
@@ -1119,7 +1120,7 @@ fn file_entry<'a>(
 ) -> Element<'a, Message> {
     let name = path.file_name().unwrap_or(path.as_os_str());
     let mut names = row![mono(t, name.to_string_lossy().into_owned()).wrapping(Wrapping::None)]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         names = names.push(dim(t, widgets::format::repo_path(folder)).wrapping(Wrapping::None));
@@ -1129,7 +1130,7 @@ fn file_entry<'a>(
         container(names).width(Length::Fill).clip(true),
         end.unwrap_or_else(|| dim(t, state).wrapping(Wrapping::None).into()),
     ]
-    .spacing(6)
+    .spacing(scale::S)
     .align_y(iced::Alignment::Center);
     entry(t, label, selected, press)
 }

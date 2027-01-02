@@ -8,6 +8,7 @@
 //! room; see `widgets::reorder`) or with ⌘⌥⇧[ / ⌘⌥⇧]. A right-click opens
 //! the tab's menu (its folder, close).
 
+use crate::theme::space;
 use std::ops::Range;
 use std::path::Path;
 
@@ -197,13 +198,13 @@ fn trees_button<'a>(
     };
     let part = |content: Element<'a, Message>| {
         button(container(content).center_y(line_height(t)))
-            .padding([0, 4])
+            .padding([0.0, space::XS])
             .style(style::tab_part(t, is_active, open))
             .on_press(Message::Trees(shown))
     };
     let middle = iced::Alignment::Center;
     if is_active {
-        part(row![head, mark].spacing(4).align_y(middle).into()).into()
+        part(row![head, mark].spacing(space::XS).align_y(middle).into()).into()
     } else {
         row![head, part(mark)]
             .padding(iced::Padding::ZERO.left(4))
@@ -217,7 +218,7 @@ fn list_button<'a>(t: &'a Tokens, n: usize, open: bool) -> Element<'a, Message> 
     let count = format!("▾ {n} tabs");
     let label: Element<'_, Message> = if t.look.neutral_controls {
         row![widgets::label(t, &count, t.dim), widgets::dim(t, "⌘P")]
-            .spacing(6)
+            .spacing(space::S)
             .align_y(iced::Alignment::Center)
             .into()
     } else {
@@ -271,18 +272,18 @@ pub fn view<'a>(
         let head: Option<Element<'_, Message>> = if has_trees(tabs, project) {
             Some(trees_button(t, head, shown, is_active, open))
         } else {
-            head.map(|head| container(head).padding([0, 4]).into())
+            head.map(|head| container(head).padding([0.0, space::XS]).into())
         };
         // Inside the tab's own button, so the tab lights up as one; it takes
         // the click itself: the tab is not shown first.
         let close = widgets::close_mark(t, if is_active { t.fg } else { t.dim });
         let close = button(container(close).center_y(line_height(t)))
-            .padding([0, 4])
+            .padding([0.0, space::XS])
             .style(style::tab_part(t, is_active, false))
             .on_press(Message::Close(shown));
         let chip = button(
             row![asking, name, head, close]
-                .spacing(4)
+                .spacing(space::XS)
                 .height(line_height(t))
                 .align_y(iced::Alignment::Center),
         )
@@ -320,7 +321,9 @@ pub fn view<'a>(
         ));
     // The strip takes the room left; `+ open` (at the far right) stays visible.
     let strip = overflow(strip, list_button(t, projects.len(), list_open), 4.0);
-    let mut line = row![strip].spacing(4).align_y(iced::Alignment::Center);
+    let mut line = row![strip]
+        .spacing(space::XS)
+        .align_y(iced::Alignment::Center);
     if !tabs.is_empty() {
         line = line.push(widgets::toolbar_button(
             t,

@@ -2,6 +2,7 @@
 //! drawn) once, off the UI thread, and never kept larger than a screen
 //! can show.
 
+use crate::theme::space;
 use std::cell::Cell;
 use std::io::Cursor;
 use std::path::Path;
@@ -199,8 +200,8 @@ impl Picture {
                 .width(Length::Fill)
                 .align_x(alignment::Horizontal::Center),
         ]
-        .spacing(8)
-        .padding(12)
+        .spacing(space::M)
+        .padding(space::L)
         .into()
     }
 }

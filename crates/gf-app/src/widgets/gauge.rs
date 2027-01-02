@@ -1,5 +1,6 @@
 //! What an agent used: a small bar that fills up, or a number.
 
+use crate::theme::space as scale;
 use iced::widget::{container, row, space};
 use iced::{Alignment, Color, Element};
 
@@ -39,7 +40,7 @@ pub fn used_view<'a, M: 'a>(t: &Tokens, cols: usize, used: Used) -> Element<'a, 
     };
     let number = usage_number(share).map(|number| super::colored(t, number, color));
     row![number, gauge(t, cols, share, color)]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(Alignment::Center)
         .into()
 }

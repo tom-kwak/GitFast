@@ -16,6 +16,7 @@
 
 mod tabs;
 
+use crate::theme::space as scale;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -420,7 +421,7 @@ impl State {
             .on_submit(Message::NameSubmit)
             .font(widgets::text_font(t))
             .size(t.font_size)
-            .padding(t.pad(1.0, 4.0))
+            .padding(t.inline_field_pad())
             .width(Length::Fixed(t.cols(28)))
             .style(crate::theme::style::field_input(t));
         let glyph = if naming.is_folder { "⊞" } else { "⊕" };
@@ -1130,7 +1131,7 @@ impl Feature for State {
                         `find` with a file mask reaches the others.";
             let more = dim(t, more).wrapping(Wrapping::Word);
             column![more, iced::widget::container(body).height(Length::Fill)]
-                .spacing(6)
+                .spacing(scale::S)
                 .into()
         } else {
             body
@@ -1145,7 +1146,7 @@ impl Feature for State {
             icon("⊞", "New Folder...", Message::NewFolder(folder)),
             icon("⌕", "find a file by its name or text · ⌘⇧F", Message::Find),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center)
         .into();
         widgets::accent_panel_with_action(t, title, t.accent(), actions, body)
@@ -1171,7 +1172,7 @@ impl State {
                 let keyed = iced::widget::keyed_column([(viewer.request(), view)])
                     .width(Length::Fill)
                     .height(Length::Fill);
-                column![self.strip(t), keyed].spacing(4).into()
+                column![self.strip(t), keyed].spacing(scale::XS).into()
             }
             None => widgets::panel_with_action(
                 t,

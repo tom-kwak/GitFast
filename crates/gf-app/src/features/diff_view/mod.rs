@@ -17,6 +17,7 @@ mod select;
 pub use loading::Completion;
 pub use select::LineKey;
 
+use crate::theme::space;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1098,7 +1099,7 @@ impl State {
                     ),
                     FileChange::Copied { similarity } => format!("copied ({similarity}%)"),
                 };
-                let mut header = row![dim(t, change).wrapping(Wrapping::None)].spacing(8);
+                let mut header = row![dim(t, change).wrapping(Wrapping::None)].spacing(space::M);
                 if f.mode_changed() {
                     header = header.push(dim(
                         t,
@@ -1722,9 +1723,9 @@ impl State {
             );
         }
         let glyph = if t.look.line_icons {
-            button(widgets::glyph(t, "␣", t.control(t.dim))).padding(Padding::from([1, 5]))
+            button(widgets::glyph(t, "␣", t.control(t.dim))).padding(Padding::from([1.0, space::S]))
         } else {
-            button(mono(t, "[␣]")).padding(Padding::from([1, 2]))
+            button(mono(t, "[␣]")).padding(Padding::from([1.0, space::XXS]))
         };
         widgets::tip(
             t,
@@ -1752,9 +1753,9 @@ impl State {
                     "draw this file's diff anyway".into(),
                 ),
             ]
-            .spacing(4),
+            .spacing(space::XS),
         )
-        .padding(Padding::from([4, 16]))
+        .padding(Padding::from([space::XS, space::XL]))
         .into()
     }
 
@@ -1888,7 +1889,7 @@ impl State {
                 "{selected} line{} selected",
                 if selected == 1 { "" } else { "s" }
             );
-            let mut sel = row![].spacing(4).align_y(iced::Alignment::Center);
+            let mut sel = row![].spacing(space::XS).align_y(iced::Alignment::Center);
             sel = sel.push(widgets::tip(
                 t,
                 widgets::text_button(t, "copy", Some("⌘C"), Some(Message::Copy)),

@@ -8,6 +8,7 @@
 pub mod font;
 mod look;
 mod presets;
+pub mod space;
 pub mod style;
 
 use iced::Color;
@@ -245,9 +246,43 @@ impl Tokens {
         iced::Padding::from([0.0, x + self.look.extra_padding[1]])
     }
 
+    /// Padding of a one-line input field.
+    pub fn field_pad(&self) -> iced::Padding {
+        self.pad(space::XS, space::S)
+    }
+
+    /// Padding of a field typed into where a row or a bar already is.
+    pub fn inline_field_pad(&self) -> iced::Padding {
+        self.pad(1.0, space::XS)
+    }
+
+    /// The outline of a field or a box that can be filled in: `border`
+    /// toward `dim` until it is told apart from the background (3:1).
+    pub fn control_outline(&self) -> Color {
+        (0..=20u8)
+            .map(|step| style::tint(self.border, self.dim, f32::from(step) * 0.05))
+            .find(|&color| contrast_ratio(color, self.bg) >= 3.0)
+            .unwrap_or(self.dim)
+    }
+
+    /// Size of a title that stands above others of the base size.
+    pub fn title_size(&self) -> f32 {
+        (self.font_size * 1.15).round()
+    }
+
+    /// Size of a page's heading.
+    pub fn heading_size(&self) -> f32 {
+        (self.font_size * 1.3).round()
+    }
+
+    /// Size of the app's name on the welcome page.
+    pub fn display_size(&self) -> f32 {
+        (self.font_size * 1.8).round()
+    }
+
     /// Room around the content of a dialog-like window.
     pub fn window_pad(&self) -> iced::Padding {
-        iced::Padding::from([self.gap(10.0), self.gap(14.0)])
+        iced::Padding::from([self.gap(space::M), self.gap(space::L)])
     }
 
     /// Room between two things: what the terminal look gives it and what
@@ -383,7 +418,6 @@ impl std::ops::Add for TextWidth {
     }
 }
 
-#[cfg(test)]
 fn contrast_ratio(a: Color, b: Color) -> f32 {
     fn luminance(c: Color) -> f32 {
         let linear = |v: f32| {
@@ -398,4 +432,71 @@ fn contrast_ratio(a: Color, b: Color) -> f32 {
 
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use iced::{Background, Color};
+
+    use super::{CHOICES, Tokens, contrast_ratio, preset, resolve, style};
+    use gf_core::model::LineKind;
+
+    fn themes() -> impl Iterator<Item = Tokens> {
+        CHOICES
+            .iter()
+            .flat_map(|choice| [true, false].map(|dark| preset(resolve(choice.key, dark))))
+    }
+
+    fn fill(style: &iced::widget::container::Style) -> Color {
+        match style.background {
+            Some(Background::Color(color)) => color,
+            _ => panic!("no fill"),
+        }
+    }
+
+    #[test]
+    fn text_reads_on_every_background_it_is_drawn_on() {
+        for t in themes() {
+            let theme = t.iced_theme();
+            let added = style::diff_line_color(&t, LineKind::Added).expect("tint");
+            let removed = style::diff_line_color(&t, LineKind::Removed).expect("tint");
+            let mut pairs = vec![
+                ("dim", t.dim, t.bg),
+                ("dim on a bar", t.dim, t.surface),
+                ("dim on a selected row", t.dim, t.selection),
+                ("dim on an added line", t.dim, added),
+                ("dim on a removed line", t.dim, removed),
+                ("added", t.added(), t.bg),
+                ("added on a selected row", t.added(), t.selection),
+                ("removed", t.removed(), t.bg),
+                ("removed on a selected row", t.removed(), t.selection),
+            ];
+            for (name, color) in [
+                ("head badge", t.head()),
+                ("branch badge", t.branch()),
+                ("remote badge", t.remote()),
+                ("tag badge", t.tag()),
+            ] {
+                pairs.push((name, color, fill(&style::badge(&t, color)(&theme))));
+            }
+            for (what, text, under) in pairs {
+                let ratio = contrast_ratio(text, under);
+                assert!(ratio >= 4.5, "{} {what}: {ratio:.2}", t.name);
+            }
+        }
+    }
+
+    #[test]
+    fn controls_and_focus_rings_are_told_apart_from_the_background() {
+        for t in themes() {
+            let ratio = contrast_ratio(t.control_outline(), t.bg);
+            assert!(ratio >= 3.0, "{} field outline: {ratio:.2}", t.name);
+            let ring = style::focus_ring(&t, t.accent())(&t.iced_theme())
+                .border
+                .color;
+            let seen = style::tint(t.window(), Color { a: 1.0, ..ring }, ring.a);
+            let ratio = contrast_ratio(seen, t.window());
+            assert!(ratio >= 3.0, "{} focus ring: {ratio:.2}", t.name);
+        }
+    }
 }

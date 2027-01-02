@@ -1,5 +1,6 @@
 //! What the list and the picked request look like.
 
+use crate::theme::space as scale;
 use crate::widgets::text_area::{self, TextArea, text_area};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -74,7 +75,7 @@ fn choice<'a>(
 ) -> Element<'a, Message> {
     button(mono(t, label).size(t.small()).wrapping(Wrapping::None))
         .padding(t.pad(1.0, 6.0))
-        .style(style::code_tab(t, t.accent(), selected))
+        .style(style::segment_button(t, t.accent(), selected))
         .on_press(on_press)
         .into()
 }
@@ -100,7 +101,7 @@ fn failure<'a>(t: &'a Tokens, error: &HostingError) -> Element<'a, Message> {
 }
 
 fn notice<'a>(t: &'a Tokens, text: String, action: Element<'a, Message>) -> Element<'a, Message> {
-    container(column![colored(t, format!("⚠ {text}"), t.error()), action].spacing(6))
+    container(column![colored(t, format!("⚠ {text}"), t.error()), action].spacing(scale::S))
         .padding(t.pad(6.0, 6.0))
         .into()
 }
@@ -126,7 +127,7 @@ impl State {
             "make one from this branch, in the browser".into(),
         );
         let actions = row![new, reload]
-            .spacing(4)
+            .spacing(scale::XS)
             .align_y(iced::Alignment::Center);
         widgets::panel_with_action(t, title, actions, self.list_body(t))
     }
@@ -143,7 +144,7 @@ impl State {
                     link.host, link.project
                 )
             )]
-            .spacing(6);
+            .spacing(scale::S);
             for (i, account) in link.accounts.iter().enumerate() {
                 let use_it = Some(Message::UseAccount(i));
                 ask = ask.push(widgets::named_button(t, &account.username, use_it));
@@ -189,7 +190,7 @@ impl State {
                 .on_submit(Message::SearchNow)
                 .font(widgets::text_font(t))
                 .size(t.font_size)
-                .padding(t.pad(3.0, 5.0))
+                .padding(t.field_pad())
                 .style(style::field_input(t)),
         );
         let list: Element<'a, Message> = if let Some(error) = &self.list_error {
@@ -223,13 +224,13 @@ impl State {
             widgets::text_button(t, label, None, press)
         });
         column![
-            row(states).spacing(2),
-            row(scopes).spacing(2),
+            row(states).spacing(scale::XXS),
+            row(scopes).spacing(scale::XXS),
             search,
             container(list).height(Length::Fill),
             more,
         ]
-        .spacing(4)
+        .spacing(scale::XS)
         .into()
     }
 
@@ -289,10 +290,10 @@ impl State {
         let summary = self.summary(picked.number);
         let title = row![
             widgets::code(t, format!("{}{}", link.terms.sigil, picked.number))
-                .size(t.font_size * 1.15)
+                .size(t.title_size())
                 .color(t.dim),
             mono(t, summary.map_or("", |s| s.title.as_str()))
-                .size(t.font_size * 1.15)
+                .size(t.title_size())
                 .width(Length::Fill),
         ]
         .spacing(t.char_width());
@@ -340,9 +341,15 @@ impl State {
         });
         let stale = picked.outdated().map(|error| failure(t, error));
         let failed = self.failed(t);
-        let lines = column![title, about, stale, failed, row(sections).spacing(2)]
-            .spacing(6)
-            .width(Length::Fill);
+        let lines = column![
+            title,
+            about,
+            stale,
+            failed,
+            row(sections).spacing(scale::XXS)
+        ]
+        .spacing(scale::S)
+        .width(Length::Fill);
         let lines = row![lines, self.actions(t, picked)].spacing(t.char_width() * 2.0);
         Some(
             container(lines)
@@ -374,7 +381,7 @@ impl State {
                 more
             ),
         ]
-        .spacing(2)
+        .spacing(scale::XXS)
         .into()
     }
 
@@ -431,7 +438,7 @@ impl State {
                 .align_y(iced::Alignment::Center),
         )
         .padding(t.pad(1.0, 6.0))
-        .style(style::code_tab(t, t.accent(), selected))
+        .style(style::segment_button(t, t.accent(), selected))
         .on_press(Message::Section(section))
         .into()
     }
@@ -466,7 +473,7 @@ impl State {
                         .height(Length::Fill),
                     self.composer(t, picked),
                 ]
-                .spacing(6)
+                .spacing(scale::S)
                 .into()
             }
             Section::Checks => framed(t, self.checks(t, picked)),
@@ -512,7 +519,7 @@ impl State {
             .iter()
             .map(|thread| self.thread(t, picked, thread, Beside::Description));
         column![earlier, Column::with_children(shown).spacing(t.row(0.7))]
-            .spacing(8)
+            .spacing(scale::M)
             .into()
     }
 }
@@ -664,7 +671,11 @@ impl State {
             login,
             widgets::icon_button(t, "✕", t.dim, "hide", Message::DropFailure),
         ];
-        Some(line.spacing(6).align_y(iced::Alignment::Center).into())
+        Some(
+            line.spacing(scale::S)
+                .align_y(iced::Alignment::Center)
+                .into(),
+        )
     }
 
     /// Under the conversation: a comment, or the words of a review.
@@ -696,13 +707,13 @@ impl State {
             .align_y(iced::Alignment::Center);
             let code = line.code.as_ref().map(|code| quoted(t, code));
             column![head, code, plain(t, line.comment.body.clone())]
-                .spacing(4)
+                .spacing(scale::XS)
                 .into()
         });
         let kept = (!lines.is_empty()).then(|| {
             let count = lines.len();
             let s = if count == 1 { "" } else { "s" };
-            let list = Column::with_children(kept).spacing(8);
+            let list = Column::with_children(kept).spacing(scale::M);
             column![
                 dim(
                     t,
@@ -710,7 +721,7 @@ impl State {
                 ),
                 widgets::scroll_up_to(selectable(list), t.row(14.0)),
             ]
-            .spacing(2)
+            .spacing(scale::XXS)
         });
         let send = Message::Write(Write::Comment);
         let label = if lines.is_empty() {
@@ -757,7 +768,7 @@ impl State {
             container(why).width(Length::Fill),
             widgets::text_button(t, "cancel", Some("Esc"), Some(Message::CloseComposer)),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
         let typing = editor(
             t,
@@ -767,7 +778,7 @@ impl State {
             |action| Message::Compose(Draft::Comment, action),
             send,
         );
-        container(column![kept, typing, buttons].spacing(6))
+        container(column![kept, typing, buttons].spacing(scale::S))
             .padding(t.look.panel_padding)
             .style(style::panel(t))
             .into()
@@ -823,12 +834,12 @@ impl State {
         let open = open.map(|chosen| {
             let content = self.lines_box(t, chosen, false);
             container(content)
-                .padding(10)
+                .padding(scale::M)
                 .width(Length::Fill)
                 .style(style::panel(t))
                 .into()
         });
-        let all = Column::with_children(threads.chain(unsent).chain(open)).spacing(6);
+        let all = Column::with_children(threads.chain(unsent).chain(open)).spacing(scale::S);
         container(selectable(all))
             .padding(t.pad(6.0, 8.0))
             .max_width(t.cols(NOTE_COLUMNS))
@@ -869,9 +880,9 @@ impl State {
                 ),
                 widgets::text_button(t, "cancel", Some("Esc"), Some(Message::CloseLines)),
             ]
-            .spacing(4),
+            .spacing(scale::XS),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .into()
     }
 
@@ -890,7 +901,11 @@ impl State {
             mono(t, format!("{count} comment{s} on lines, not sent yet")).width(Length::Fill),
             widgets::text_button(t, "finish the review…", Some("c"), Some(Message::Composer)),
         ];
-        Some(line.spacing(4).align_y(iced::Alignment::Center).into())
+        Some(
+            line.spacing(scale::XS)
+                .align_y(iced::Alignment::Center)
+                .into(),
+        )
     }
 
     /// What can be done with a thread, or the box for an answer.
@@ -929,11 +944,11 @@ impl State {
                     widgets::primary_button(t, label, Some("⌘⏎"), press),
                     widgets::text_button(t, "cancel", Some("Esc"), Some(Message::ReplyTo(None))),
                 ]
-                .spacing(4),
+                .spacing(scale::XS),
                 apart,
             ];
             // Room under the buttons when it is scrolled to.
-            return container(answer.spacing(6))
+            return container(answer.spacing(scale::S))
                 .id(write::reply_box_id())
                 .padding(Padding::ZERO.bottom(6.0))
                 .into();
@@ -963,7 +978,7 @@ impl State {
             }
         };
         row![closed_box(t, label, None, reply), settle]
-            .spacing(6)
+            .spacing(scale::S)
             .align_y(iced::Alignment::Center)
             .into()
     }
@@ -980,7 +995,7 @@ impl State {
             }
             Load::Ready(report) => {
                 let rows = report.checks.iter().map(|check| self.check_row(t, check));
-                scrolled(t, Column::with_children(rows).spacing(2))
+                scrolled(t, Column::with_children(rows).spacing(scale::XXS))
             }
         }
     }
@@ -993,7 +1008,7 @@ fn job_log<'a>(t: &'a Tokens, log: &'a super::JobLog) -> Element<'a, Message> {
         mono(t, log.name.as_str()).width(Length::Fill),
         widgets::icon_button(t, "↻", t.accent(), "read it again", retry.clone()),
     ]
-    .spacing(6)
+    .spacing(scale::S)
     .align_y(iced::Alignment::Center);
     let body: Element<'a, Message> = match &log.text {
         Load::Idle | Load::Loading => widgets::empty_hint(t, "reading the log…"),
@@ -1018,7 +1033,7 @@ fn job_log<'a>(t: &'a Tokens, log: &'a super::JobLog) -> Element<'a, Message> {
         ),
     };
     column![head, container(body).height(Length::Fill)]
-        .spacing(6)
+        .spacing(scale::S)
         .into()
 }
 
@@ -1133,7 +1148,7 @@ fn overview<'a>(
             .labels
             .iter()
             .map(|label| widgets::name_tag(t, label.name.clone(), None, t.tag()));
-        facts.push(fact("labels", row(labels).spacing(4).wrap().into()));
+        facts.push(fact("labels", row(labels).spacing(scale::XS).wrap().into()));
     }
     if let Some(milestone) = &detail.milestone {
         facts.push(fact("milestone", mono(t, milestone.title.as_str()).into()));
@@ -1143,8 +1158,8 @@ fn overview<'a>(
     } else {
         written(t, &picked.body)
     };
-    let facts = (!facts.is_empty()).then(|| Column::with_children(facts).spacing(4));
-    column![facts, body].spacing(12).into()
+    let facts = (!facts.is_empty()).then(|| Column::with_children(facts).spacing(scale::XS));
+    column![facts, body].spacing(scale::L).into()
 }
 
 /// A part of the overview under its own title.
@@ -1388,10 +1403,10 @@ impl State {
                 let open = Message::JobMenu(job.clone(), name());
                 widgets::icon_button(t, "…", t.accent(), "what can be done with it", open)
             });
-            row![log, again, more].spacing(4)
+            row![log, again, more].spacing(scale::XS)
         });
         row![container(line).width(Length::Fill), buttons]
-            .spacing(4)
+            .spacing(scale::XS)
             .align_y(iced::Alignment::Center)
             .into()
     }
@@ -1474,15 +1489,15 @@ impl State {
         let answers = comments.map(|(comment, body)| said(t, comment, body));
         let answers = Column::with_children(answers)
             .push(self.answer(t, picked, thread))
-            .spacing(14);
+            .spacing(scale::L);
         let hanging = container(answers).padding(Padding::ZERO.left(avatar_size(t) + AVATAR_GAP));
         let on = match &thread.place {
             ThreadPlace::Line(anchor) if beside == Beside::Diff => write::lines_above(anchor),
             _ => None,
         };
         let on = on.map(|on| dim(t, on).size(t.small()));
-        let talk = column![on, first, hanging].spacing(14);
-        container(column![head, code, container(talk).padding(12)])
+        let talk = column![on, first, hanging].spacing(scale::L);
+        container(column![head, code, container(talk).padding(scale::L)])
             .padding(1)
             .width(Length::Fill)
             .style(style::panel(t))
@@ -1506,8 +1521,8 @@ fn unsent_line<'a>(t: &'a Tokens, i: usize, line: &'a write::LineDraft) -> Eleme
     ]
     .spacing(t.char_width())
     .align_y(iced::Alignment::Center);
-    container(column![head, plain(t, line.comment.body.clone())].spacing(4))
-        .padding(10)
+    container(column![head, plain(t, line.comment.body.clone())].spacing(scale::XS))
+        .padding(scale::M)
         .width(Length::Fill)
         .style(style::panel(t))
         .into()
@@ -1553,7 +1568,7 @@ fn said<'a>(
     .align_y(iced::Alignment::Center);
     row![
         avatar(t, &comment.author.login),
-        column![by, body].spacing(5).width(Length::Fill),
+        column![by, body].spacing(scale::XS).width(Length::Fill),
     ]
     .spacing(AVATAR_GAP)
     .into()

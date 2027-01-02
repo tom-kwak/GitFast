@@ -1,5 +1,6 @@
 //! State and result presentation for commit searches within the current graph.
 
+use crate::theme::space as scale;
 use std::ops::Range;
 
 use gf_core::model::{Commit, Oid};
@@ -258,7 +259,7 @@ impl State {
                 .into()
         });
         row![hash, line]
-            .spacing(8)
+            .spacing(scale::M)
             .align_y(iced::Alignment::Center)
             .clip(true)
             .into()

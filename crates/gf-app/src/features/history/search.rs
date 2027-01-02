@@ -6,6 +6,7 @@
 //! that arrive above it do not move it to something else. The owner turns a
 //! row into what it found and draws it.
 
+use crate::theme::space;
 use iced::widget::{column, container, row, text_input};
 use iced::{Element, Length, Task};
 
@@ -421,12 +422,12 @@ impl State {
                     .on_input(Message::QueryChanged)
                     .font(widgets::text_font(t))
                     .size(t.font_size)
-                    .padding(t.pad(4.0, 4.0))
+                    .padding(t.field_pad())
                     .style(style::field_input(t))
             ),
             widgets::icon_button(t, "×", t.dim, "close search", Message::Dismiss),
         ]
-        .spacing(6)
+        .spacing(space::S)
         .align_y(iced::Alignment::Center);
 
         let results: Element<'a, Message> = if self.is_blank() {
@@ -449,7 +450,7 @@ impl State {
             results,
             dim(t, footer).wrapping(iced::widget::text::Wrapping::Word)
         ]
-        .spacing(8)
+        .spacing(space::M)
         .height(Length::Fill)
         .into()
     }

@@ -1,5 +1,6 @@
 //! Theme selection with miniature previews of the repository view.
 
+use crate::theme::space as scale;
 use gf_config::AppearanceSettings;
 use iced::widget::{Row, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, border};
@@ -29,7 +30,7 @@ pub(super) fn view<'a>(
         .chunks(MODES.len())
         .enumerate()
         .map(|(i, family)| theme_card(t, &family[mode], family[0].label, i == style, system_dark));
-    let styles = Row::with_children(styles).spacing(6);
+    let styles = Row::with_children(styles).spacing(scale::S);
 
     let size = appearance.font_size;
     let smaller = (size > *FONT_SIZES.start()).then_some(Message::FontSize(-1));
@@ -39,7 +40,7 @@ pub(super) fn view<'a>(
         mono(t, format!("{size} pt")),
         widgets::text_button(t, "+", None, larger),
     ]
-    .spacing(8)
+    .spacing(scale::M)
     .align_y(Alignment::Center);
     let mode_row = setting(
         t,
@@ -55,14 +56,14 @@ pub(super) fn view<'a>(
             styles,
             dim(t, t.action("press ←/→ to try each theme")),
         ]
-        .spacing(6),
+        .spacing(scale::S),
         card(
             t,
             None,
             vec![setting(t, "text size", None, Some(font.into()))]
         ),
     ]
-    .spacing(10)
+    .spacing(scale::M)
     .into()
 }
 
@@ -87,13 +88,13 @@ fn theme_card<'a>(
             if selected { t.accent() } else { t.dim }
         ),
     ]
-    .spacing(6)
+    .spacing(scale::S)
     .align_y(Alignment::Center);
-    let content = column![miniature(&preview), label].spacing(3);
+    let content = column![miniature(&preview), label].spacing(scale::XS);
     let row_style = style::row_button(t, selected);
     button(content)
         .width(Length::Fill)
-        .padding(6)
+        .padding(scale::S)
         .style(move |theme, status| button::Style {
             border: style::control_border(t, if selected { t.accent() } else { t.border }, 1.0),
             ..row_style(theme, status)
@@ -113,25 +114,25 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
         space().width(Length::Fill),
         block(t.dim, 6, 4),
     ]
-    .spacing(4)
-    .padding([3, 5]);
+    .spacing(scale::XS)
+    .padding([scale::XS, scale::XS]);
 
     let sidebar = column![block(lead, 16, 3), block(t.dim, 12, 3), block(t.dim, 18, 3),]
-        .padding(4)
-        .spacing(3);
+        .padding(scale::XS)
+        .spacing(scale::XS);
     let history = column![
-        row![block(t.branch(), 4, 4), block(t.dim, 29, 3)].spacing(4),
-        row![block(t.head(), 4, 4), block(t.dim, 21, 3)].spacing(4),
+        row![block(t.branch(), 4, 4), block(t.dim, 29, 3)].spacing(scale::XS),
+        row![block(t.head(), 4, 4), block(t.dim, 21, 3)].spacing(scale::XS),
     ]
-    .spacing(3);
+    .spacing(scale::XS);
     let diff = row![
         block(t.added(), 20, 3),
         block(t.removed(), 14, 3),
         space().width(Length::Fill),
         neutral.then(|| block(t.accent(), 14, 5)),
     ]
-    .spacing(4);
-    let main = column![history, diff].padding(4).spacing(4);
+    .spacing(scale::XS);
+    let main = column![history, diff].padding(scale::XS).spacing(scale::XS);
     // Its main area is a card on the window's surface.
     // What fills a corner of the card is round as it, inside its line.
     let corner = (t.look.control_radius - 1.0).max(0.0);

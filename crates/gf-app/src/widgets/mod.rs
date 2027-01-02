@@ -31,6 +31,7 @@ pub mod trailing;
 pub mod virtual_list;
 pub mod withhold;
 
+use crate::theme::space;
 use iced::widget::{Text, button, column, container, row, scrollable, text, tooltip};
 use iced::{Color, Element, Length, Padding};
 
@@ -172,7 +173,7 @@ fn icon_words<'a, M: 'a>(
         (!rest.is_empty()).then(|| words(rest)),
         trail.and_then(|c| icon::icon(c, "", side, icon_color)),
     ]
-    .spacing(6)
+    .spacing(space::S)
     .align_y(iced::Alignment::Center)
     .into()
 }
@@ -313,7 +314,7 @@ fn button_label<'a, M: 'a>(
                 key
             };
             row![label, key]
-                .spacing(6)
+                .spacing(space::S)
                 .align_y(iced::Alignment::Center)
                 .into()
         }
@@ -440,7 +441,7 @@ pub fn primary_button<'a, M: Clone + 'a>(
     let key = shortcut.map(|k| mono(t, k.to_owned()).size(t.small()));
     button(
         row![self::label(t, label, shown), key]
-            .spacing(6)
+            .spacing(space::S)
             .align_y(iced::Alignment::Center),
     )
     .padding(t.look.button_padding)
@@ -566,7 +567,7 @@ pub fn icon_button_maybe<'a, M: Clone + 'a>(
     tip(
         t,
         button(self::glyph(t, glyph, color))
-            .padding(Padding::from([1, 5]))
+            .padding(Padding::from([1.0, space::S]))
             .style(style::glyph_button(t, color))
             .on_press_maybe(on_press),
         hint.into(),
@@ -763,7 +764,7 @@ pub fn panel_with_header<'a, M: 'a>(
     let header = row![container(title).width(Length::Fill), action.into()]
         .height(header_height(t))
         .align_y(iced::Alignment::Center);
-    container(column![header, content.into()].spacing(4))
+    container(column![header, content.into()].spacing(space::XS))
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -785,7 +786,7 @@ pub fn panel_fit_with_action<'a, M: 'a>(
     ]
     .height(header_height(t))
     .align_y(iced::Alignment::Center);
-    container(column![header, content.into()].spacing(4))
+    container(column![header, content.into()].spacing(space::XS))
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .style(style::panel(t))
@@ -806,7 +807,7 @@ pub fn side_panel<'a, M: 'a>(
     ]
     .height(header_height(t))
     .align_y(iced::Alignment::Center);
-    container(column![header, content.into()].spacing(4))
+    container(column![header, content.into()].spacing(space::XS))
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -848,7 +849,7 @@ pub fn accent_panel<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
     let title = container(panel_title(t, &title, Some(accent))).center_y(header_height(t));
-    container(column![title, content.into()].spacing(4))
+    container(column![title, content.into()].spacing(space::XS))
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -870,7 +871,7 @@ pub fn accent_panel_with_action<'a, M: 'a>(
     ]
     .height(header_height(t))
     .align_y(iced::Alignment::Center);
-    container(column![header, content].spacing(4))
+    container(column![header, content].spacing(space::XS))
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -894,7 +895,7 @@ pub fn collapsed_strips<'a, M: Clone + 'a>(
     arrow: &'a str,
     tabs: Vec<StripTab<'a, M>>,
 ) -> Element<'a, M> {
-    let mut stack = column![].spacing(4).height(Length::Fill);
+    let mut stack = column![].spacing(space::XS).height(Length::Fill);
     for tab in tabs {
         let arrow_color = if tab.current { t.accent() } else { t.dim };
         let mut col = column![glyph(t, arrow, arrow_color)]
@@ -907,7 +908,7 @@ pub fn collapsed_strips<'a, M: Clone + 'a>(
             t,
             button(col)
                 .width(Length::Fixed(t.font_size * 1.8))
-                .padding(Padding::from([6, 2]))
+                .padding(Padding::from([space::S, space::XXS]))
                 .style(style::row_button(t, false))
                 .on_press(tab.on_press),
             tab.hint,
@@ -961,7 +962,7 @@ pub fn vertical_scroll<'a, M: 'a>(
 /// would fill it (docs/DEVELOPMENT.md §4-3, "empty states guide").
 pub fn empty_hint<'a, M: 'a>(t: &Tokens, hint: impl Into<String>) -> Element<'a, M> {
     container(dim(t, format!("  {}", t.action(&hint.into()))))
-        .padding(Padding::from([4, 0]))
+        .padding(Padding::from([space::XS, 0.0]))
         .into()
 }
 
@@ -973,7 +974,7 @@ pub fn spinner_frame(tick: usize) -> &'static str {
 }
 
 /// Label/value pair for the status line: `⎇ main`.
-pub fn segment<'a, M: 'a>(
+pub fn status_item<'a, M: 'a>(
     t: &Tokens,
     icon: &'a str,
     value: String,
@@ -981,7 +982,7 @@ pub fn segment<'a, M: 'a>(
 ) -> Element<'a, M> {
     let value = colored(t, value, t.ref_name(color)).wrapping(text::Wrapping::None);
     row![glyph(t, icon, t.dim), value]
-        .spacing(4)
+        .spacing(space::XS)
         .align_y(iced::Alignment::Center)
         .into()
 }
@@ -1056,7 +1057,7 @@ pub fn file_entry_details<'a, M: 'a>(
                     colored(t, added, t.added()).wrapping(Wrapping::None),
                     colored(t, removed, t.removed()).wrapping(Wrapping::None),
                 ]
-                .spacing(4),
+                .spacing(space::XS),
             );
         }
         None => {}

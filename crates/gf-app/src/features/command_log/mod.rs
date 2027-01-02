@@ -8,6 +8,7 @@
 //! up holds the position (new output no longer moves it); scrolling back to
 //! the bottom follows again.
 
+use crate::theme::space as scale;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -304,7 +305,7 @@ impl State {
                 .width(Length::Fill),
             status,
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
 
         // Clicking the header folds/unfolds long output.
@@ -320,7 +321,7 @@ impl State {
             .then(|| widgets::text_button(t, "copy text", None, Some(Message::Copy(index))));
         let header = row![header]
             .push(copy)
-            .spacing(6)
+            .spacing(scale::S)
             .align_y(iced::Alignment::Center);
         let mut col = Column::new().push(header);
         if expanded {
@@ -350,7 +351,7 @@ fn padding(t: &Tokens) -> Padding {
     if t.look.neutral_controls {
         t.look.panel_padding
     } else {
-        Padding::from([2, 6])
+        Padding::from([scale::XXS, scale::S])
     }
 }
 
@@ -419,7 +420,7 @@ impl Feature for State {
             ),
             widgets::icon_button(t, "▾", t.accent(), "hide command log ⌘J", Message::Collapse),
         ]
-        .spacing(4)
+        .spacing(scale::XS)
         .align_y(iced::Alignment::Center);
 
         let visible: Vec<_> = self
@@ -441,7 +442,7 @@ impl Feature for State {
         } else {
             let list = visible
                 .into_iter()
-                .fold(Column::new().spacing(2), |col, (i, e)| {
+                .fold(Column::new().spacing(scale::XXS), |col, (i, e)| {
                     col.push(self.entry_view(t, i, e))
                 });
             iced::widget::scrollable(list)

@@ -3,6 +3,7 @@
 //! conflicts are left, and the buttons to continue, skip or abort — so the
 //! user is never stuck in a half-finished state without knowing it.
 
+use crate::theme::space as scale;
 use gf_git::{BisectProgress, RepoState};
 use iced::widget::{container, row, space};
 use iced::{Element, Length};
@@ -46,7 +47,7 @@ pub fn left_changes<'a>(t: &'a Tokens, stash: &gf_core::model::StashEntry) -> El
             Some(Message::DismissLeft(stash.id.clone()))
         ),
     ]
-    .spacing(8)
+    .spacing(scale::M)
     .align_y(iced::Alignment::Center);
     container(bar)
         .padding(t.pad(3.0, 8.0))
@@ -65,7 +66,7 @@ pub fn view<'a>(
         return None;
     }
     let mut bar = row![colored(t, format!("⚠ {}", state.label()), t.warning())]
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center);
 
     if *state == RepoState::Bisecting {

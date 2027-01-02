@@ -10,6 +10,7 @@
 //! in the changes panel, the key hints in `?` help. A result goes away by
 //! itself after [`FLASH_SHOWN`]; an error stays until Esc or a click.
 
+use crate::theme::space as scale;
 use std::time::{Duration, Instant};
 
 use gf_core::model::{HeadInfo, StatusEntry};
@@ -294,7 +295,9 @@ pub fn view<'a, M: Clone + 'a>(
     update: Option<UpdateButton<M>>,
     actions: Actions<M>,
 ) -> Element<'a, M> {
-    let mut left = Row::new().spacing(10).align_y(iced::Alignment::Center);
+    let mut left = Row::new()
+        .spacing(scale::M)
+        .align_y(iced::Alignment::Center);
     // Columns taken, to know how much of the flash fits.
     let mut used = 0;
 
@@ -325,7 +328,7 @@ pub fn view<'a, M: Clone + 'a>(
                 };
                 left = left.push(widgets::tip_top(
                     t,
-                    widgets::segment(t, "⎇", short, t.branch()),
+                    widgets::status_item(t, "⎇", short, t.branch()),
                     hint,
                 ));
 
@@ -372,8 +375,12 @@ pub fn view<'a, M: Clone + 'a>(
     // The activity: its text takes what is left of the line and is cut
     // there; its buttons and the controls at the end keep their room.
     let mut slot: Element<'a, M> = space().into();
-    let mut buttons = Row::new().spacing(10).align_y(iced::Alignment::Center);
-    let mut controls = Row::new().spacing(10).align_y(iced::Alignment::Center);
+    let mut buttons = Row::new()
+        .spacing(scale::M)
+        .align_y(iced::Alignment::Center);
+    let mut controls = Row::new()
+        .spacing(scale::M)
+        .align_y(iced::Alignment::Center);
 
     let toggle = |label: &'static str, lit: bool, key: &str, on: M, what: &str| {
         widgets::tip_top(
@@ -487,7 +494,7 @@ pub fn view<'a, M: Clone + 'a>(
                         "undo history — go back several steps (also `:undo list`)".into(),
                     ),
                 ]
-                .spacing(2)
+                .spacing(scale::XXS)
                 .align_y(iced::Alignment::Center),
             );
         }
@@ -527,7 +534,7 @@ pub fn view<'a, M: Clone + 'a>(
                             .map(|used| widgets::used_view(t, GAUGE_COLS, used)),
                         agent.list.then(|| widgets::glyph(t, "▾", t.dim)),
                     ]
-                    .spacing(6)
+                    .spacing(scale::S)
                     .align_y(Alignment::Center),
                 )
                 .padding(control_padding(t))
@@ -555,14 +562,14 @@ pub fn view<'a, M: Clone + 'a>(
                     "refresh: reload status, branches and history  ⌘R".into(),
                 ),
             ]
-            .spacing(2)
+            .spacing(scale::XXS)
             .align_y(iced::Alignment::Center),
         );
     }
 
     let activity = container(slot).align_right(Length::Fill).clip(true);
     let status = row![left, activity]
-        .spacing(10)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center);
     container(
         row![
@@ -570,10 +577,13 @@ pub fn view<'a, M: Clone + 'a>(
             buttons,
             controls
         ]
-        .spacing(10)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center),
     )
-    .padding(Padding::from([3.0, 4.0 + t.look.window_padding]))
+    .padding(Padding::from([
+        scale::XS,
+        scale::XS + t.look.window_padding,
+    ]))
     .width(Length::Fill)
     .clip(true)
     .style(style::bar(t))

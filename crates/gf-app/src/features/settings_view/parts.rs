@@ -1,6 +1,7 @@
 //! What every settings page is made of: a titled card of rows, each row a
 //! name and what it does at the left and its control at the right.
 
+use crate::theme::space as scale;
 use iced::widget::{Column, Text, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, Padding, border};
 
@@ -24,9 +25,9 @@ pub(super) fn heading<'a>(
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let title = widgets::panel_title(t, title, None)
-        .size((t.font_size * 1.3).round())
+        .size(t.heading_size())
         .font(widgets::title_font(t));
-    let mut line = row![title].spacing(10).align_y(Alignment::Center);
+    let mut line = row![title].spacing(scale::M).align_y(Alignment::Center);
     line = line.push(note.map(|note| desc(t, note)));
     line.push(space().width(Length::Fill)).push(action).into()
 }
@@ -40,10 +41,13 @@ pub(super) fn setting<'a>(
     control: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let name = mono(t, t.action(name)).font(widgets::title_font(t));
-    let text = column![name].push(note).spacing(4).width(Length::Fill);
+    let text = column![name]
+        .push(note)
+        .spacing(scale::XS)
+        .width(Length::Fill);
     row![text]
         .push(control)
-        .spacing(12)
+        .spacing(scale::L)
         .align_y(Alignment::Center)
         .into()
 }
@@ -93,7 +97,7 @@ pub(super) fn card<'a>(
             })
         }))
         .push(boxed)
-        .spacing(6)
+        .spacing(scale::S)
         .into()
 }
 
@@ -114,11 +118,11 @@ pub(super) fn switch<'a>(t: &'a Tokens, on: bool, flip: Message) -> Element<'a, 
             colored(t, mark, if on { t.accent() } else { t.dim }),
             mono(t, state)
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .into()
     } else {
         row![dim(t, state), track(t, on)]
-            .spacing(8)
+            .spacing(scale::M)
             .align_y(Alignment::Center)
             .into()
     };
@@ -146,7 +150,7 @@ fn track<'a>(t: &'a Tokens, on: bool) -> Element<'a, Message> {
     container(knob)
         .width(width)
         .height(height)
-        .padding(2)
+        .padding(scale::XXS)
         .align_x(if on { Alignment::End } else { Alignment::Start })
         .style(round(fill, height / 2.0))
         .into()
@@ -161,9 +165,11 @@ pub(super) fn segments<'a>(
         let text = widgets::label(t, label, if current { t.fg } else { t.dim });
         button(text)
             .padding(t.pad(2.0, 10.0))
-            .style(style::code_tab(t, t.accent(), current))
+            .style(style::segment_button(t, t.accent(), current))
             .on_press_maybe((!current).then_some(pick))
             .into()
     });
-    iced::widget::Row::with_children(buttons).spacing(4).into()
+    iced::widget::Row::with_children(buttons)
+        .spacing(scale::XS)
+        .into()
 }

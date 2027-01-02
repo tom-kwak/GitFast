@@ -6,6 +6,7 @@
 //! keeps the keyboard's place itself: ⇥ walks them, ↑/↓ pick in the
 //! dropdowns, Space opens or presses, Enter starts.
 
+use crate::theme::space as scale;
 use crate::widgets::text_area::{self, TextArea, TextLine, text_area};
 use crate::widgets::withhold::withhold;
 use std::collections::HashMap;
@@ -792,7 +793,7 @@ impl State {
             .on_submit(Message::Start)
             .font(widgets::text_font(t))
             .size(t.font_size)
-            .padding(t.pad(4.0, 4.0))
+            .padding(t.field_pad())
             .style(style::field_input(t));
         let name = withhold(name);
         col.push(column![dim(t, widgets::box_line(t, t.action("Name"))), name].spacing(t.gap(2.0)))
@@ -811,7 +812,7 @@ impl State {
             container(picked).width(Length::Fill),
             widgets::glyph(t, if self.is_open(control) { "▴" } else { "▾" }, t.dim),
         ]
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center);
         let base = button(line)
             .width(Length::Fill)
@@ -853,7 +854,7 @@ impl State {
     ) -> Element<'a, Message> {
         let lit = self.open == Some((control, at)) && pick.is_some();
         let line = row![widgets::current_mark(t, picked), content]
-            .spacing(6)
+            .spacing(scale::S)
             .align_y(iced::Alignment::Center);
         let row = button(line)
             .width(Length::Fill)
@@ -877,7 +878,7 @@ impl State {
                     space().width(Length::Fill),
                     dim(t, hint).size(t.small()),
                 ]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center);
                 let picked = Some(a.key) == self.agent;
                 self.item(t, (Control::Agent, at), picked, content.into(), pick)
@@ -911,7 +912,7 @@ impl State {
                     .width(Length::Fill)
                     .clip(true),
                 ]
-                .spacing(10)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center);
                 let picked = choice == self.choice;
                 let pick = Some(Message::Role(choice));
@@ -946,7 +947,7 @@ impl State {
             space().width(Length::Fill),
             focused(Control::Cancel, cancel),
         ]
-        .spacing(6);
+        .spacing(scale::S);
         if self.failed.is_some() {
             buttons = buttons.push(widgets::named_button(
                 t,
@@ -992,7 +993,7 @@ fn agent_name<'a>(t: &'a Tokens, agent: &Agent) -> Element<'a, Message> {
         widgets::agent_logo(t, agent.key).map(|l| l.opacity(if able { 1.0_f32 } else { 0.45 }));
     let name = colored(t, agent.name, if able { t.fg } else { t.dim });
     row![logo, name.wrapping(Wrapping::None)]
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center)
         .into()
 }
@@ -1032,7 +1033,7 @@ fn ring<'a>(
 fn frame<'a>(t: &'a Tokens, col: Column<'a, Message>) -> Element<'a, Message> {
     let y = if t.look.neutral_controls { 16.0 } else { 10.0 };
     container(col)
-        .padding(Padding::from([y, 14.0]))
+        .padding(Padding::from([y, scale::L]))
         .max_width(MAX_WIDTH)
         .style(style::modal(t, t.accent()))
         .into()

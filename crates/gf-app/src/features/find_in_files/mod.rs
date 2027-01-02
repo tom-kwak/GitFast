@@ -32,6 +32,7 @@
 //! last search. The app runs the search ([`search`]) with the tab's
 //! repository and hands the result back ([`State::found`]).
 
+use crate::theme::space as scale;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -961,7 +962,7 @@ impl Feature for State {
                     .on_input(Message::Query)
                     .font(widgets::text_font(t))
                     .size(t.font_size)
-                    .padding(t.pad(4.0, 4.0))
+                    .padding(t.field_pad())
                     .width(Length::Fill)
                     .style(style::field_input(t)),
             ),
@@ -969,7 +970,7 @@ impl Feature for State {
             toggle("ab", o.whole_word, Toggle::Word, "whole words", "⌥⌘W"),
             toggle(".*", o.regex, Toggle::Regex, "regular expression", "⌥⌘R"),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
         let mask = row![
             dim(t, "in").width(Length::Fixed(t.glyph_width().max(t.cols(2)))),
@@ -982,12 +983,12 @@ impl Feature for State {
                 .on_input(Message::Mask)
                 .font(widgets::text_font(t))
                 .size(t.small())
-                .padding(t.pad(3.0, 3.0))
+                .padding(t.field_pad())
                 .width(Length::Fill)
                 .style(style::field_input(t)),
             ),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
 
         let results = &self.results;
@@ -996,7 +997,7 @@ impl Feature for State {
                 colored(t, format!("✗ {error}"), t.error()),
                 widgets::text_button(t, "Retry", None, Some(Message::Retry)),
             ]
-            .spacing(8)
+            .spacing(scale::M)
             .into()
         } else if results.rows.is_empty() {
             let hint = if self.query.is_empty() {
@@ -1056,7 +1057,7 @@ impl Feature for State {
             space().width(Length::Fill),
             widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
 
         let body = column![
@@ -1066,7 +1067,7 @@ impl Feature for State {
             container(list).height(Length::Fill),
             footer
         ]
-        .spacing(8)
+        .spacing(scale::M)
         .height(Length::Fill);
         let border = if self.error.is_some() {
             t.error()
@@ -1081,7 +1082,7 @@ impl Feature for State {
             .style(style::modal(t, border));
         // Clicks in the margins reach the dimmed backdrop (closes).
         container(iced::widget::opaque(window))
-            .padding(Padding::from([32, 48]))
+            .padding(Padding::from([scale::XXXL, scale::PAGE]))
             .center_x(Length::Fill)
             .height(Length::Fill)
             .into()
@@ -1113,7 +1114,7 @@ impl State {
                     found::path(t, &group.label, &[], ready),
                     dim(t, group.count.to_string()),
                 ]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center)
                 .into()
             }
@@ -1131,7 +1132,7 @@ impl State {
                         .width(Length::Fixed(t.cols(NUMBER_COLS))),
                     container(text).width(Length::Fill).clip(true),
                 ]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center);
                 found::marked_row(t, selected, content)
             }

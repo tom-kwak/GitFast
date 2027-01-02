@@ -4,6 +4,7 @@
 //! one. Either way hover and pressed states stay clear so every clickable
 //! thing visibly reacts (docs/DEVELOPMENT.md §4-3).
 
+use super::contrast_ratio;
 use gf_core::model::LineKind;
 use iced::widget::{button, checkbox, container, text_editor, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
@@ -100,8 +101,14 @@ pub fn banner(t: &Tokens, color: Color, amount: f32) -> impl Fn(&Theme) -> conta
 /// otherwise so the layout does not move.
 pub fn focus_ring(t: &Tokens, color: Color) -> impl Fn(&Theme) -> container::Style + use<> {
     let color = t.control(color);
+    // As faint as the look likes, but never too faint to find (3:1).
+    let opacity = (0..=20u8)
+        .map(|step| t.look.focus_opacity + f32::from(step) * 0.05)
+        .take_while(|&opacity| opacity < 1.0)
+        .find(|&opacity| contrast_ratio(tint(t.window(), color, opacity), t.window()) >= 3.0)
+        .unwrap_or(1.0);
     let color = Color {
-        a: color.a * t.look.focus_opacity,
+        a: color.a * opacity,
         ..color
     };
     let border = panel_outline(t, color, 1.0);
@@ -123,7 +130,7 @@ pub fn badge(t: &Tokens, color: Color) -> impl Fn(&Theme) -> container::Style + 
     }
 }
 
-/// The number of local changes on its [`code_tab`]. A solid fill rather than
+/// The number of local changes on its [`segment_button`]. A solid fill rather than
 /// the faint tint of [`badge`]: the tab under it may be gray, tinted yellow
 /// or hovered. Where the selected tab is itself solid yellow, the number is
 /// cut out of it instead.
@@ -619,7 +626,7 @@ pub fn tab_part(
 
 /// A tab of the code view (LOCAL / COMMIT): filled with the view's accent
 /// when active, accent-colored text otherwise.
-pub fn code_tab(
+pub fn segment_button(
     t: &Tokens,
     accent: Color,
     active: bool,
@@ -674,7 +681,7 @@ pub fn field_input(t: &Tokens) -> impl Fn(&Theme, text_input::Status) -> text_in
             if matches!(status, text_input::Status::Focused { .. }) {
                 t.accent()
             } else {
-                t.border
+                t.control_outline()
             },
             1.0,
         ),
@@ -701,7 +708,7 @@ pub fn closed_field(t: &Tokens) -> impl Fn(&Theme, button::Status) -> button::St
         button::Style {
             background: Some(Background::Color(t.bg)),
             text_color: t.dim,
-            border: control_border(t, if lit { t.dim } else { t.border }, 1.0),
+            border: control_border(t, if lit { t.dim } else { t.control_outline() }, 1.0),
             ..button::Style::default()
         }
     }
@@ -716,7 +723,7 @@ pub fn text_area(t: &Tokens) -> impl Fn(&Theme, text_editor::Status) -> text_edi
             if matches!(status, text_editor::Status::Focused { .. }) {
                 t.accent()
             } else {
-                t.border
+                t.control_outline()
             },
             1.0,
         ),
@@ -789,7 +796,7 @@ mod tests {
                 let ratio = contrast_ratio(text, fill);
                 assert!(ratio >= 4.5, "{name} selected={selected}: {ratio:.2}");
                 for status in [Active, Hovered, Pressed] {
-                    let tab = code_tab(&t, t.warning(), selected)(&theme, status);
+                    let tab = segment_button(&t, t.warning(), selected)(&theme, status);
                     let under = match tab.background {
                         Some(Background::Color(color)) => color,
                         _ => t.window(),

@@ -17,6 +17,7 @@
 //!   (git blames no index) nor a comparison of changes. Not in the Files
 //!   tab either: it is for reading and editing.
 
+use crate::theme::space;
 use std::sync::Arc;
 
 use gf_core::model::Oid;
@@ -110,7 +111,7 @@ fn info<'a, M: 'a>(t: &Tokens, lines: &'a [BlameLine], i: usize) -> Element<'a, 
             .wrapping(Wrapping::None)
             .width(Length::Fixed(t.cols(10))),
         ]
-        .spacing(6)
+        .spacing(space::S)
         .into()
     } else {
         colored(t, "│", t.lane(color_index(&l.commit))).into()
