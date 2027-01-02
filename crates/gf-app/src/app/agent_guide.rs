@@ -1,6 +1,8 @@
 //! Connecting the installed AI agents for the first time: a banner under
 //! the tabs, then one question for all of them (docs/AI_INTEGRATION.md §4).
 
+use std::time::{Duration, Instant};
+
 use gf_agent::Provider;
 use iced::Task;
 
@@ -10,6 +12,9 @@ use super::{App, Message};
 use crate::features::agent_guide;
 use crate::features::command_log::NoteKind;
 use crate::features::settings_view::Probe;
+
+/// Within this of `:connect`, ⏎ in the question it opens was meant for it.
+const ENTER_STILL_MEANT: Duration = Duration::from_millis(500);
 
 /// Each agent asked for, and how connecting it went.
 pub(super) type Connected = Vec<(&'static Provider, Result<(), String>)>;
@@ -25,7 +30,16 @@ impl App {
         {
             return Vec::new();
         }
-        self.settings_page.unconnected_agents().collect()
+        // Also one whose settings cannot be read: connecting says why.
+        let unreadable = self
+            .settings_page
+            .agents
+            .iter()
+            .filter(|row| row.found && matches!(row.hook, Probe::Failed(_)));
+        self.settings_page
+            .unconnected_agents()
+            .chain(unreadable.filter_map(|row| gf_agent::provider::find(row.provider.key)))
+            .collect()
     }
 
     pub(super) fn on_agent_guide(&mut self, message: agent_guide::Message) -> Task<Message> {
@@ -42,6 +56,79 @@ impl App {
         }
     }
 
+    /// `:connect`: looks at the agents again first, as one may have been
+    /// installed or its settings changed since gf last did.
+    pub(super) fn look_and_ask_to_connect(&mut self) -> Task<Message> {
+        self.connect_asked = Some(Instant::now());
+        self.flash(NoteKind::Info, "looking for installed agents…");
+        self.probe_agent_hooks()
+    }
+
+    /// The agents have been looked at for `:connect`.
+    pub(super) fn answer_connect(&mut self) -> Task<Message> {
+        // Not over what the user has opened meanwhile.
+        let Some(asked) = self.connect_asked.take() else {
+            return Task::none();
+        };
+        if self.dialog.is_some() {
+            return Task::none();
+        }
+        let open = self.ask_to_connect_agents();
+        // One this late may come up under what the user types by now.
+        if asked.elapsed() > ENTER_STILL_MEANT
+            && let Some(dialog) = self.dialog.as_mut()
+        {
+            dialog.require_click();
+        }
+        open
+    }
+
+    /// Keeps what went wrong with each agent where it can be read again: its
+    /// row in Settings → Connections and the command log. Returns the line
+    /// for the status line, empty when nothing failed.
+    pub(super) fn report_setup(&mut self, results: &Connected) -> String {
+        // Agents that failed for the same reason are named together.
+        let mut short: Vec<(Vec<&str>, &str)> = Vec::new();
+        let mut full = Vec::new();
+        for (agent, result) in results {
+            let failures = &mut self.settings_page.failures;
+            failures.retain(|(key, _)| *key != agent.key);
+            let Err(error) = result else {
+                continue;
+            };
+            let first = error.lines().next().unwrap_or_default();
+            failures.push((agent.key, first.to_owned()));
+            match short.iter_mut().find(|(_, why)| *why == first) {
+                Some((names, _)) => names.push(agent.name),
+                None => short.push((vec![agent.name], first)),
+            }
+            full.push(format!("{}: {error}", agent.name));
+        }
+        if !full.is_empty() {
+            self.log.note(
+                NoteKind::Error,
+                "could not change the settings of every agent",
+                full,
+            );
+        }
+        let line = |(names, why): &(Vec<&str>, &str)| format!("{}: {why}", names.join(", "));
+        short.iter().map(line).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// The installed agents whose settings gf cannot read, and why.
+    fn unreadable_agents(&self) -> Vec<String> {
+        let rows = self.settings_page.agents.iter().filter(|row| row.found);
+        rows.filter_map(|row| {
+            let Probe::Failed(error) = &row.hook else {
+                return None;
+            };
+            let why = error.lines().next().unwrap_or_default();
+            let file = crate::widgets::format::tilde(&row.file);
+            Some(format!("{}: cannot read {file}: {why}", row.provider.name))
+        })
+        .collect()
+    }
+
     /// Asks which of the installed agents to connect, all of them ticked
     /// (the banner, `:connect`).
     pub(super) fn ask_to_connect_agents(&mut self) -> Task<Message> {
@@ -49,7 +136,14 @@ impl App {
             return Task::none();
         }
         let agents: Vec<_> = self.settings_page.unconnected_agents().collect();
+        let unreadable = self.unreadable_agents();
+        if !unreadable.is_empty() {
+            self.flash(NoteKind::Error, unreadable.join(" · "));
+        }
         if agents.is_empty() {
+            if !unreadable.is_empty() {
+                return Task::none();
+            }
             let text = if self.settings_page.connected_agents().next().is_some() {
                 "every agent installed here is connected"
             } else if self
@@ -125,13 +219,7 @@ impl App {
 
     pub(super) fn agents_connected(&mut self, results: &Connected) -> Task<Message> {
         self.connecting_agents = false;
-        let failed: Vec<String> = results
-            .iter()
-            .filter_map(|(agent, result)| {
-                let error = result.as_ref().err()?;
-                Some(format!("{}: {error}", agent.name))
-            })
-            .collect();
+        let failed = self.report_setup(results);
         if failed.is_empty() {
             let names: Vec<_> = results.iter().map(|(agent, _)| agent.name).collect();
             let mut text = format!("connected from the next start: {}", names.join(", "));
@@ -142,9 +230,7 @@ impl App {
             }
             self.flash(NoteKind::Info, text);
         } else {
-            self.flash(NoteKind::Error, failed.join(" · "));
-            self.log
-                .note(NoteKind::Error, "could not connect every agent", failed);
+            self.flash(NoteKind::Error, failed);
         }
         self.probe_agent_hooks()
     }
@@ -341,6 +427,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connect_looks_at_the_agents_again_and_says_why_it_cannot() {
+        let home = tempfile::tempdir().expect("home");
+        let mut ui = with_installed(home.path(), &[]).await;
+        // Installed since gf looked, with settings it cannot read.
+        std::fs::write(home.path().join("bin/codex"), "").expect("program");
+        let config = home.path().join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().expect("dir")).expect("dir");
+        std::fs::write(&config, "broken = [").expect("config");
+        let connect = PromptCommand::ConnectAgents;
+        let ask = ui.app.run_prompt_command(connect.clone());
+        let _ = ui.finish(ask).await;
+        assert!(ui.app.dialog.is_none());
+        assert!(
+            ui.flash().starts_with("Codex: cannot read "),
+            "{}",
+            ui.flash()
+        );
+
+        std::fs::write(&config, "").expect("fixed");
+        let ask = ui.app.run_prompt_command(connect);
+        let _ = ui.finish(ask).await;
+        assert!(ui.shows("Connect AI agents"));
+    }
+
+    #[tokio::test]
+    async fn an_agent_gf_does_not_find_can_still_be_connected_in_settings() {
+        let home = tempfile::tempdir().expect("home");
+        let mut ui = with_installed(home.path(), &[]).await;
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let section = settings_view::Section::Connections;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(section)))
+            .await;
+        // It may be where gf does not look: Settings still connects it.
+        assert!(ui.shows("Codex is not installed") && ui.shows("Connect"));
+        assert!(offered(&ui).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_question_that_comes_late_is_not_answered_by_enter() {
+        let home = tempfile::tempdir().expect("home");
+        let mut ui = with_installed(home.path(), &["codex"]).await;
+        for (late, by_enter) in [(Duration::ZERO, true), (Duration::from_secs(2), false)] {
+            ui.app.dialog = None;
+            ui.app.connect_asked = Instant::now().checked_sub(late);
+            let _ = ui.app.answer_connect();
+            let dialog = ui.app.dialog.as_mut().expect("asked");
+            assert_eq!(dialog.enter().is_some(), by_enter, "{late:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_hook_of_a_dropped_agent_is_not_offered_an_update() {
+        use gf_agent::install::HookState;
+        let row = settings_view::AgentRow {
+            provider: gf_agent::provider::LEGACY[0],
+            hook: Probe::Known(HookState::Broken("gf-agent-hook gemini".into())),
+            ..super::super::agent_role_tests::row("codex")
+        };
+        assert!(row.connected() && !row.incomplete());
+    }
+
+    #[tokio::test]
     async fn a_failure_is_told_and_the_banner_stays() {
         let home = tempfile::tempdir().expect("home");
         let mut ui = with_installed(home.path(), &["codex"]).await;
@@ -350,6 +499,48 @@ mod tests {
         assert!(ui.flash().starts_with("Codex: "), "{}", ui.flash());
         assert!(!ui.app.connecting_agents);
         assert_eq!(offered(&ui), ["codex"]);
+
+        // Still told after the status line has moved on, until it works.
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let section = settings_view::Section::Connections;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(section)))
+            .await;
+        assert!(ui.shows("last try failed"));
+        std::fs::write(home.path().join("gf-agent-hook"), "hook").expect("shipped");
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::AgentHook(
+                "codex", true,
+            )))
+            .await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(!ui.shows("last try failed"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_disconnect_stays_told_after_the_agents_are_read_again() {
+        let home = tempfile::tempdir().expect("home");
+        let mut ui = with_installed(home.path(), &["codex"]).await;
+        let _ = ui.app.agent_setup("codex").expect("codex").connect();
+        let probe = ui.app.probe_agent_hooks();
+        let _ = ui.finish(probe).await;
+        let failed = Err("read-only file".to_owned());
+        let read = ui.app.agent_hook_applied("codex", false, failed);
+        let _ = ui.finish(read).await;
+        assert_eq!(ui.app.settings_page.failures.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn settings_that_cannot_be_read_are_offered_and_explained() {
+        let home = tempfile::tempdir().expect("home");
+        let config = home.path().join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().expect("dir")).expect("dir");
+        std::fs::write(&config, "broken = [").expect("config");
+        let mut ui = with_installed(home.path(), &["codex"]).await;
+        assert_eq!(offered(&ui), ["codex"]);
+        ui.click("[ connect ]").await;
+        assert!(ui.app.dialog.is_none());
+        assert!(ui.flash().contains("cannot read"), "{}", ui.flash());
     }
 
     #[tokio::test]
@@ -361,6 +552,14 @@ mod tests {
         let _ = ui.finish(ask).await;
         assert!(ui.app.dialog.is_none());
         assert!(ui.flash().contains("no agent"));
+
+        // Seeing the page with none installed tells of none.
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let agents = settings_view::Section::Connections;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(agents)))
+            .await;
+        assert!(!ui.app.state.agents_seen);
 
         let home = tempfile::tempdir().expect("home");
         let mut ui = with_installed(home.path(), &["codex"]).await;

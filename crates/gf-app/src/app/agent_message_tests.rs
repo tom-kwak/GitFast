@@ -976,7 +976,7 @@ async fn enabling_an_agent_enables_its_messages_too() {
     }
     assert!(ui.shows("cannot message other agents yet"));
     ui.click("[ Update ]").await;
-    assert!(!ui.shows("older setup"));
+    assert!(!ui.shows("outdated setup"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.app.settings_page.exchanges_messages("codex"));
     assert_eq!(hook(&ui), before, "the hook is left as it was");

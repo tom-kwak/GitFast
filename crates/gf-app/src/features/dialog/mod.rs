@@ -369,6 +369,8 @@ pub struct Dialog<P> {
     /// The action can be undone with ⌘Z (said instead of "cannot be
     /// undone" under a deletion).
     undoable: bool,
+    /// It came up by itself, maybe under the user's typing: ⏎ is not its yes.
+    click_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -447,6 +449,7 @@ impl<P: Clone> Dialog<P> {
             dont_ask: false,
             notice: false,
             undoable: false,
+            click_only: false,
         }
     }
 
@@ -474,6 +477,11 @@ impl<P: Clone> Dialog<P> {
     pub fn severity(mut self, severity: Severity) -> Self {
         self.severity = severity;
         self
+    }
+
+    /// Only a click confirms it from now on.
+    pub fn require_click(&mut self) {
+        self.click_only = true;
     }
 
     /// The action can be undone (⌘Z): the footer says so.
@@ -984,7 +992,7 @@ impl<P: Clone> Dialog<P> {
 
     /// Submit triggered by Enter: ignored for deletions.
     pub fn enter(&mut self) -> Option<Outcome<P>> {
-        if self.effective_severity() == Severity::Delete {
+        if self.click_only || self.effective_severity() == Severity::Delete {
             None
         } else {
             self.update(Message::Submit)
@@ -1256,7 +1264,8 @@ impl<P: Clone> Dialog<P> {
         let confirm = if danger {
             widgets::danger_button(t, &self.confirm_label, Some(Message::Submit))
         } else {
-            widgets::primary_button(t, &self.confirm_label, Some("⏎"), Some(Message::Submit))
+            let key = (!self.click_only).then_some("⏎");
+            widgets::primary_button(t, &self.confirm_label, key, Some(Message::Submit))
         };
         let mut buttons = row![space().width(Length::Fill)].spacing(6);
         if !self.notice {

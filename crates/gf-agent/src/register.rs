@@ -319,10 +319,10 @@ fn remove_arguments() -> Vec<OsString> {
 
 /// The object under `key` of `root`; a new one when it is missing.
 fn object<'a>(root: &'a mut Value, key: &str) -> io::Result<&'a mut Map<String, Value>> {
-    root.as_object_mut()
-        .ok_or_else(|| invalid("not a JSON object"))?
-        .entry(key)
-        .or_insert_with(|| Value::Object(Map::new()))
+    let root = root
+        .as_object_mut()
+        .ok_or_else(|| invalid("not a JSON object"))?;
+    install::or_empty(root, key, Value::Object(Map::new()))
         .as_object_mut()
         .ok_or_else(|| invalid(&format!("`{key}` is not an object")))
 }
@@ -363,9 +363,8 @@ impl Allow {
 
     fn with(&self, text: &str) -> io::Result<String> {
         let mut root = parse_json(text)?;
-        let allowed = object(&mut root, "permissions")?
-            .entry("allow")
-            .or_insert_with(|| json!([]))
+        let permissions = object(&mut root, "permissions")?;
+        let allowed = install::or_empty(permissions, "allow", json!([]))
             .as_array_mut()
             .ok_or_else(|| invalid("`permissions.allow` is not a list"))?;
         if allowed.iter().any(|rule| self.covered_by(rule)) {
@@ -674,5 +673,21 @@ mod tests {
         registry.unregister(nothing_runs).expect("nothing to do");
         let text = std::fs::read_to_string(&registry.file).expect("read");
         assert_eq!(text, theirs);
+    }
+
+    #[test]
+    fn null_lists_of_servers_and_rules_are_filled() {
+        let home = tempfile::tempdir().expect("home");
+        let registry = of(&ANTIGRAVITY, home.path());
+        let server = Path::new("/gf/bin/gf-agent-mcp");
+        for file in registry.files() {
+            std::fs::create_dir_all(file.parent().expect("dir")).expect("dir");
+        }
+        std::fs::write(&registry.file, r#"{"mcpServers": null}"#).expect("write");
+        let allow = registry.files()[1].to_owned();
+        std::fs::write(&allow, r#"{"permissions": {"allow": null}}"#).expect("write");
+        registry.register(server, nothing_runs).expect("register");
+        let state = registry.state().expect("state");
+        assert!(matches!(state, ServerState::Registered(_)), "{state:?}");
     }
 }

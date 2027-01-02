@@ -197,6 +197,9 @@ pub struct Page {
     pub editor_error: Option<String>,
     /// CONNECTIONS: each agent and whether gf's hook is in its settings.
     pub agents: Vec<AgentRow>,
+    /// CONNECTIONS: why the last change of an agent's settings failed, by
+    /// its key, until a later change of it works.
+    pub failures: Vec<(&'static str, String)>,
     /// ROLES: what an agent can be started as.
     pub roles: roles::State,
 }
@@ -235,7 +238,10 @@ impl AgentRow {
     /// That hook lacks events this gf reads.
     pub fn outdated(&self) -> bool {
         use gf_agent::install::HookState;
-        matches!(self.hook, Probe::Known(HookState::Outdated(_)))
+        matches!(
+            self.hook,
+            Probe::Known(HookState::Outdated(_) | HookState::Broken(_))
+        )
     }
 
     /// It reports to gf but cannot write to other agents yet: an older gf
@@ -250,7 +256,9 @@ impl AgentRow {
 
     /// Enabling it again would add something.
     pub fn incomplete(&self) -> bool {
-        self.outdated() || self.without_messages() || self.without_limits()
+        // One gf no longer follows is only ever taken out.
+        gf_agent::provider::find(self.provider.key).is_some()
+            && (self.outdated() || self.without_messages() || self.without_limits())
     }
 
     /// It reports to gf, but not the limits of its plan while it is used.
@@ -1288,7 +1296,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
         // in its settings: only to take out.
         let legacy = gf_agent::provider::find(key).is_none();
         let (state, button): (Element<'a, Message>, Option<(&str, bool)>) = match &row.hook {
-            Probe::Known(HookState::Installed(_) | HookState::Outdated(_)) if legacy => (
+            Probe::Known(state) if legacy && state.installed() => (
                 colored(
                     t,
                     say(t, "⚠ left over from an older gf: you can remove it"),
@@ -1298,6 +1306,39 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 Some(("Remove", false)),
             ),
             Probe::Checking => (dim(t, say(t, "checking…")).into(), None),
+            Probe::Known(HookState::Broken(_)) => (
+                colored(
+                    t,
+                    say(t, "⚠ connected, but it cannot report to gf: press Update"),
+                    t.warning(),
+                )
+                .into(),
+                Some(("Disconnect", false)),
+            ),
+            Probe::Known(HookState::Disabled(_)) => (
+                colored(
+                    t,
+                    say(
+                        t,
+                        "⚠ connected, but its settings turn it off (disableAllHooks)",
+                    ),
+                    t.warning(),
+                )
+                .into(),
+                Some(("Disconnect", false)),
+            ),
+            Probe::Known(HookState::Installed(_)) if !row.found => (
+                colored(
+                    t,
+                    say(
+                        t,
+                        &format!("⚠ connected, but {} is not installed", row.provider.name),
+                    ),
+                    t.warning(),
+                )
+                .into(),
+                Some(("Disconnect", false)),
+            ),
             Probe::Known(HookState::Installed(_)) if row.without_messages() => (
                 colored(
                     t,
@@ -1326,7 +1367,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
             Probe::Known(HookState::Outdated(_)) => (
                 colored(
                     t,
-                    say(t, "⚠ connected with an older setup: press Update"),
+                    say(t, "⚠ connected with an outdated setup: press Update"),
                     t.warning(),
                 )
                 .into(),
@@ -1341,6 +1382,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                     ),
                 )
                 .into(),
+                // An alias or a folder off gf's PATH may hold it.
                 Some(("Connect", true)),
             ),
             Probe::Known(_) => (
@@ -1348,7 +1390,19 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 Some(("Connect", true)),
             ),
             Probe::Failed(error) => (
-                colored(t, format!("✗ {error}"), t.error()).into(),
+                // The parser's picture of the line does not fit a row.
+                colored(
+                    t,
+                    say(
+                        t,
+                        &format!(
+                            "✗ cannot read its settings: {}",
+                            error.lines().next().unwrap_or_default()
+                        ),
+                    ),
+                    t.error(),
+                )
+                .into(),
                 Some(("Connect", true)),
             ),
         };
@@ -1384,6 +1438,11 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 t.warning(),
             )
         });
+        let failed = page
+            .failures
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, why)| colored(t, say(t, &format!("✗ last try failed: {why}")), t.error()));
         let name = row![
             widgets::agent_logo(t, key),
             if absent {
@@ -1398,6 +1457,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
         let head = row![
             column![name, state, dim(t, file)]
                 .push(warning)
+                .push(failed)
                 .spacing(2)
                 .width(Length::Fill),
             buttons

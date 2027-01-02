@@ -75,7 +75,9 @@ impl Home {
         gf_agent::provider::ALL
             .into_iter()
             .filter_map(|p| {
-                install::target(p, dir, |var| env.then(|| std::env::var_os(var)).flatten())
+                install::target(p, dir, |var| {
+                    env.then(|| gf_core::tool_path::agent_var(var)).flatten()
+                })
             })
             .collect()
     }
@@ -83,7 +85,11 @@ impl Home {
     /// Where agent `key` keeps its MCP servers.
     fn registry(&self, key: &str) -> Option<Registry> {
         let provider = gf_agent::provider::find(key)?;
-        let env = |var: &str| self.env.then(|| std::env::var_os(var)).flatten();
+        let env = |var: &str| {
+            self.env
+                .then(|| gf_core::tool_path::agent_var(var))
+                .flatten()
+        };
         register::registry(provider, self.dir.as_deref()?, env)
     }
 
@@ -103,7 +109,9 @@ impl Home {
         gf_agent::provider::LEGACY
             .into_iter()
             .filter_map(|p| {
-                install::target(p, dir, |var| env.then(|| std::env::var_os(var)).flatten())
+                install::target(p, dir, |var| {
+                    env.then(|| gf_core::tool_path::agent_var(var)).flatten()
+                })
             })
             .collect()
     }
@@ -883,18 +891,27 @@ impl App {
                     .find(|p| p.key == key)
             })
             .map_or(key, |p| p.name);
-        let result = result.map_err(|error| format!("{name}: {error}"));
         // The window covers the status line.
         if let Some(window) = self.new_session.as_mut().filter(|_| install) {
-            window.connected(key, result.clone());
+            let told = result.clone().map_err(|error| format!("{name}: {error}"));
+            window.connected(key, told);
         }
+        let provider = gf_agent::provider::find(key).or_else(|| {
+            gf_agent::provider::LEGACY
+                .into_iter()
+                .find(|p| p.key == key)
+        });
+        let failed = match provider {
+            Some(provider) => self.report_setup(&vec![(provider, result.clone())]),
+            None => String::new(),
+        };
         match result {
             Ok(()) if install => self.flash(
                 NoteKind::Info,
                 format!("{name} connected from its next start in a gf terminal"),
             ),
             Ok(()) => self.flash(NoteKind::Info, format!("{name} disconnected")),
-            Err(why) => self.flash(NoteKind::Error, why),
+            Err(_) => self.flash(NoteKind::Error, failed),
         }
         self.probe_agent_hooks()
     }
@@ -926,18 +943,26 @@ impl Setup {
     pub(super) fn connect(&self) -> Result<(), String> {
         let (bin, path) = (&self.bin, &self.path);
         add_hook(&self.target, self.bridge.as_deref(), bin, path)?;
-        if gf_agent::status_line::state(&self.target).open() {
+        let line = if gf_agent::status_line::state(&self.target).open() {
             place(self.bridge.as_deref(), bin, &bridge_name())
                 .map(|placed| crate::platform::hook_path(&placed))
                 .and_then(|bridge| {
                     gf_agent::status_line::place(&self.target, &bridge).map_err(|e| e.to_string())
                 })
-                .map_err(|e| format!("connected, but cannot read its usage limits: {e}"))?;
-        }
-        self.registry.as_ref().map_or(Ok(()), |registry| {
+                .map_err(|e| format!("connected, but cannot read its usage limits: {e}"))
+        } else {
+            Ok(())
+        };
+        // The one is added though the other fails.
+        let server = self.registry.as_ref().map_or(Ok(()), |registry| {
             add_server(registry, self.server.as_deref(), bin, path)
                 .map_err(|e| format!("connected, but cannot write to other agents: {e}"))
-        })
+        });
+        // Both are told, not the first alone.
+        match (line, server) {
+            (Err(line), Err(server)) => Err(format!("{line}; {server}")),
+            (line, server) => line.and(server),
+        }
     }
 
     /// Blocking. The one is taken out though the other fails.
@@ -962,12 +987,13 @@ fn add_hook(
     path: &OsStr,
 ) -> Result<(), String> {
     let version = || version(target.provider, path);
-    if let Ok(HookState::Installed(_)) = install::state(target, version) {
+    if let Ok(HookState::Installed(_) | HookState::Disabled(_)) = install::state(target, version) {
         return Ok(());
     }
     let placed = place(shipped, bin, &bridge_name())?;
     let change = Change::Install(crate::platform::hook_path(&placed), version());
-    install::apply(target, &change).map_err(|e| e.to_string())
+    install::apply(target, &change)
+        .map_err(|e| format!("{}: {e}", crate::widgets::format::tilde(&target.file)))
 }
 
 /// Registers gf's MCP server with an agent (blocking). When only the agent's
@@ -1231,8 +1257,8 @@ fn update_button(
         used: None,
         list: false,
         hint: format!(
-            "an older gf set up {}: some of what gf does with it now is \
-             missing — opens Settings → Connections to update it",
+            "gf's setup for {} is missing something or no longer works — opens \
+             Settings → Connections to update it",
             names.join(", ")
         ),
         on: Message::ConnectAgents,
@@ -1254,6 +1280,7 @@ fn read_row(target: &Target, registries: &[Registry], path: &OsStr) -> AgentRow 
                 .is_some_and(|text| install::repeats(&text, *format).unwrap_or(false))
         })
         .map(|(file, _)| file);
+    let installed = matches!(&hook, Probe::Known(state) if state.installed());
     AgentRow {
         provider: target.provider,
         file: target.file.clone(),
@@ -1267,6 +1294,13 @@ fn read_row(target: &Target, registries: &[Registry], path: &OsStr) -> AgentRow 
             .find(|r| r.provider == target.provider)
             .map(Registry::state)
         {
+            // One that cannot be started is as good as none: Update adds
+            // it. Without the hook it stays listed, to be removed.
+            Some(Ok(state))
+                if installed && state.program().is_some_and(|program| !program.is_file()) =>
+            {
+                Probe::Known(ServerState::Absent)
+            }
             Some(Ok(state)) => Probe::Known(state),
             Some(Err(error)) => Probe::Failed(error.to_string()),
             None => Probe::Known(ServerState::Absent),
@@ -1342,6 +1376,7 @@ fn wait_for<R: Read>(
     output: impl FnOnce(&mut std::process::Child) -> Option<R>,
 ) -> io::Result<(bool, String)> {
     gf_core::tool_path::hide_console(&mut command);
+    gf_core::tool_path::set_agent_vars(&mut command);
     let mut child = command
         .env("PATH", path)
         .stdin(std::process::Stdio::null())
@@ -1635,9 +1670,44 @@ mod tests {
     }
 
     #[test]
+    fn connecting_again_puts_back_the_programs_that_are_gone() {
+        let dir = tempfile::tempdir().expect("dir");
+        let shipped = dir.path().join(bridge_name());
+        for name in [bridge_name(), server_name()] {
+            std::fs::write(dir.path().join(name), "program").expect("shipped");
+        }
+        let home = Home::at(dir.path(), Some(shipped.clone()));
+        let setup = Setup {
+            target: home.target("codex").expect("codex"),
+            registry: home.registry("codex"),
+            bridge: home.bridge.clone(),
+            server: home.server(),
+            bin: dir.path().join("bin"),
+            path: OsString::new(),
+        };
+        setup.connect().expect("connect");
+        let placed = [bridge_name(), server_name()].map(|name| setup.bin.join(name));
+        for program in &placed {
+            std::fs::remove_file(program).expect("gone");
+        }
+        let registries: Vec<_> = setup.registry.iter().cloned().collect();
+        let row = read_row(&setup.target, &registries, "".as_ref());
+        assert!(row.outdated(), "{:?}", row.hook);
+        assert!(matches!(row.messages, Probe::Known(ServerState::Absent)));
+
+        setup.connect().expect("connect again");
+        assert!(placed.iter().all(|program| program.is_file()));
+        let row = read_row(&setup.target, &registries, "".as_ref());
+        assert!(!row.outdated(), "{:?}", row.hook);
+        assert!(row.exchanges_messages(), "{:?}", row.messages);
+    }
+
+    #[test]
     fn a_hook_of_an_agent_gf_dropped_can_still_be_taken_out() {
         let dir = tempfile::tempdir().expect("dir");
         let home = Home::at(dir.path(), None);
+        let bridge = dir.path().join("gf-agent-hook");
+        std::fs::write(&bridge, "bridge").expect("bridge");
         let gemini = home.target("gemini").expect("legacy target");
         assert!(
             !home.targets().iter().any(|t| t.provider.key == "gemini"),
@@ -1646,7 +1716,10 @@ mod tests {
         std::fs::create_dir_all(gemini.file.parent().expect("dir")).expect("folder");
         std::fs::write(
             &gemini.file,
-            r#"{"model":"x","hooks":{"BeforeTool":[{"hooks":[{"type":"command","command":"/p/gf-agent-hook gemini"}]}]}}"#,
+            format!(
+                r#"{{"model":"x","hooks":{{"BeforeTool":[{{"hooks":[{{"type":"command","command":"{} gemini"}}]}}]}}}}"#,
+                bridge.display().to_string().replace('\\', "/")
+            ),
         )
         .expect("old settings");
         assert!(matches!(

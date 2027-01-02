@@ -318,6 +318,7 @@ fn converse(
     ] {
         command.env_remove(name);
     }
+    gf_core::tool_path::set_agent_vars(&mut command);
     gf_core::tool_path::hide_console(&mut command);
     let mut child = command.spawn().ok()?;
     let mut input = child.stdin.take();
@@ -357,7 +358,7 @@ impl super::agents::Home {
     fn claude_file(&self) -> Option<PathBuf> {
         let moved: Option<OsString> = self
             .env
-            .then(|| std::env::var_os("CLAUDE_CONFIG_DIR"))
+            .then(|| gf_core::tool_path::agent_var("CLAUDE_CONFIG_DIR"))
             .flatten()
             .filter(|dir| !dir.is_empty());
         let dir = moved.map(PathBuf::from).or_else(|| self.dir.clone())?;

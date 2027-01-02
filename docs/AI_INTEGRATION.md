@@ -72,10 +72,16 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 **설치**
 
 - Settings → Connections의 `[ Connect ]`·`[ Update ]`·`[ Disconnect ]`가 `Confirm::change`를 거쳐 실행합니다. gf 항목만 넣고 지우며 JSON 키 순서와 TOML 주석을 유지합니다.
+- **동작하지 않는 설정**: hook이 가리키는 파일이 없거나 다른 제공자 이름을 넘기면 `HookState::Broken`, matcher를 좁히면 `Outdated`입니다. 둘 다 `[ Update ]`(또는 다시 connect)가 gf 항목을 새로 넣습니다. MCP 서버 파일이 없으면 등록되지 않은 것으로 보입니다. 파일이 없는 statusline은 빈 자리로 보고 원래 명령을 유지한 채 다시 끼웁니다. `disableAllHooks`는 사용자의 선택이라 알리기만 합니다(`Disabled`).
+- gf 항목의 판별은 실행 파일 이름입니다. 명령에 `gf-agent-hook`이 들어 있기만 한 사용자 hook은 건드리지 않습니다.
+- 설정 폴더 변수(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`)는 gf의 환경에 없으면 로그인 셸의 값을 씁니다(`tool_path::agent_var`).
+- `PATH`에서 못 찾은(화면에는 "is not installed") 에이전트도 alias나 다른 폴더에 있을 수 있어 Settings의 Connect·Update는 남깁니다. 배너와 `:connect`는 찾은 것만 권합니다. 지원을 끊은 에이전트(`provider::LEGACY`)는 Remove만 있습니다.
+- `:connect`의 확인 창이 0.5초보다 늦게 뜨면 Enter로 승인되지 않습니다(`Dialog::require_click`).
+- 설정 변경 실패는 `App::report_setup` 한 곳에서 상태줄, 명령 로그, Connections의 행(`Page::failures`, 그 에이전트의 다음 변경이 성공할 때까지 남음)에 알립니다.
 - **처음 연결 안내**: CLI는 설치돼 있는데 연결된 것이 하나도 없으면 탭 아래에 배너를 띄웁니다(`App::agents_to_guide`). `connect`(또는 `:connect`)는 고른 에이전트를 확인 창 하나로 함께 연결합니다. 고르는 내용에 따라 동의하는 것이 달라지므로 "다시 묻지 않기"가 없습니다.
   - 문구는 짧게 둡니다(배너 한 줄, 확인 창 두 줄과 이름). 바뀌는 파일 같은 자세한 내용은 AGENTS에 있습니다. 에이전트끼리 묻지 않고 메시지를 보내고 서로 띄운다는 줄은 동의하는 내용이므로 빼지 않습니다. 에이전트 하나를 연결하는 창(`App::ask_agent_hook`)도 짧게 둡니다(사용자 결정): 무엇이 바뀌는지, 그 동의, 사용자가 이어서 할 일만 한 줄씩 적습니다.
   - 시작할 때 다이얼로그를 스스로 열지 않습니다. 그 순간 누른 Enter가 설정 파일 변경을 승인할 수 있습니다.
-  - 하나라도 연결했거나, `not now`(`agent_guide_closed`)를 눌렀거나, AGENTS 화면을 봤으면(`agents_seen`, 둘 다 로컬 DB의 `agent-guide`) 다시 띄우지 않습니다. 설치된 CLI가 없으면 띄우지 않고, 나중에 설치하면 그때 띄웁니다.
+  - 하나라도 연결했거나, `not now`(`agent_guide_closed`)를 눌렀거나, AGENTS 화면을 봤으면(`agents_seen`, 둘 다 로컬 DB의 `agent-guide`) 다시 띄우지 않습니다. 설치된 CLI가 없으면 띄우지 않고, 나중에 설치하면 그때 띄웁니다. 그래서 보여 줄 에이전트가 없을 때 AGENTS 화면을 본 것은 `agents_seen`으로 치지 않습니다. 설정 파일을 읽지 못하는 에이전트도 배너에 넣고, connect가 이유를 알립니다. `:connect`는 에이전트를 다시 확인한 뒤 답합니다.
 - 브리지를 `<data>/bin/gf-agent-hook`에 복사하고 그 절대 경로를 설정에 넣습니다. 앱을 옮기거나 업데이트해도 경로가 같습니다. 시작할 때 동봉본과 다르면 교체합니다.
 - 경로에 공백이 있으면 sh, cmd, PowerShell 모두에서 통하는 따옴표가 없습니다. Windows에서는 `/` 구분자와 8.3 짧은 이름을 쓰고, 안 될 때만 따옴표로 감쌉니다(`platform::hook_path`).
 - 처음 바꿀 때 `<파일>.gf-backup`을 남기고, 임시 파일에 쓴 뒤 통째로 교체합니다. 설정 파일이 심볼릭 링크면 대상을 고치고 링크는 둡니다.

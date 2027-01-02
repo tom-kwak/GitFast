@@ -12758,7 +12758,7 @@ async fn shots_of_the_agent_guide() {
     }
 }
 
-/// Draws Settings → Connections with a hook of an older gf, and its offer in the
+/// Draws Settings → Connections with a outdated setup, and its offer in the
 /// status line, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_an_outdated`.
 #[tokio::test]
@@ -13265,7 +13265,14 @@ async fn the_offer_to_connect_an_agent_opens_agents_once() {
         ui.app.settings_page.section,
         settings_view::Section::Connections
     );
+    // No agent to see there yet: nothing to remember.
+    assert!(!ui.app.state.agents_seen);
     // Seen: the status line no longer offers it.
+    ui.app.settings_page.agents = vec![super::agent_role_tests::row("codex")];
+    let section = settings_view::Section::Connections;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(section)))
+        .await;
     assert!(ui.app.state.agents_seen);
     // Pressed again while Settings is open, it stays open.
     let _ = ui.send(Message::ConnectAgents).await;
@@ -13371,7 +13378,10 @@ async fn settings_update_the_hook_of_an_older_gf() {
     ui.app.agent_home = agents::Home::at(home.path(), Some(shipped));
     let claude = gf_agent::provider::find("claude").expect("claude");
     let target = install::target(claude, home.path(), |_| None).expect("target");
-    install::apply(&target, &Change::Install("/old/gf-agent-hook".into(), None)).expect("install");
+    let old_bridge = home.path().join("old").join("gf-agent-hook");
+    std::fs::create_dir_all(old_bridge.parent().expect("folder")).expect("folder");
+    std::fs::write(&old_bridge, "bridge").expect("old bridge");
+    install::apply(&target, &Change::Install(old_bridge.clone(), None)).expect("install");
     let old = std::fs::read_to_string(&target.file)
         .expect("settings")
         .replace("\"SubagentStop\"", "\"Setup\"");
@@ -13383,13 +13393,13 @@ async fn settings_update_the_hook_of_an_older_gf() {
             settings_view::Section::Connections,
         )))
         .await;
-    assert!(ui.shows("older setup"));
+    assert!(ui.shows("outdated setup"));
     // Offered only for an agent that is here to use them.
     assert_eq!(ui.app.settings_page.incomplete_agents().count(), 0);
     for row in &mut ui.app.settings_page.agents {
         row.found = true;
     }
-    assert!(ui.shows("update agents"));
+    assert!(ui.shows("outdated setup") && ui.shows("update agents"));
 
     ui.click("[ Update ]").await;
     assert_eq!(
@@ -13399,10 +13409,10 @@ async fn settings_update_the_hook_of_an_older_gf() {
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let state = install::state(&target, || None).expect("state");
     assert!(
-        matches!(&state, HookState::Installed(c) if !c.contains("/old/")),
+        matches!(&state, HookState::Installed(c) if !c.contains(&*old_bridge.to_string_lossy())),
         "{state:?}"
     );
-    assert!(!ui.shows("older setup") && !ui.shows("update agents"));
+    assert!(!ui.shows("outdated setup") && !ui.shows("update agents"));
 }
 
 #[tokio::test]
